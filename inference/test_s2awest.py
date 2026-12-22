@@ -1,31 +1,9 @@
-# -*- coding: utf-8 -*-
-"""
-Fixed-parameter test/inference for your S2PatchDataset (13-band, 3 temporal inputs).
-
-Run:
-  python test_s2patch_fixed.py
-
-It will:
-  1) Inference on S2PatchDataset(mode="test")
-  2) Save predicted 13-band TIF in ONE folder (SAVE_DIR), filename SAME as GT (e.g., GT__xxx.tif)
-  3) Save visualization PNG (3x5) in SAME folder, filename based on GT (e.g., GT__xxx.png)
-
-Visualization (3 rows x 5 cols):
-  Row1: IN1 | IN2 | IN3 | PRED | GT
-  Row2: T1 L1 Att | T2 L1 Att | T3 L1 Att | (blank) | (blank)
-  Row3: T1 L2 Att | T2 L2 Att | T3 L2 Att | (blank) | (blank)
-
-Model output supported:
-  - pred
-  - (pred, att1)
-  - (pred, att1, att2)
-  - {"pred": pred, "att1": att1, "att2": att2}  (or output/att_layer1/att_layer2 keys)
-"""
-
+"""Export 10-band AsiaWest predictions and attention previews from 13-band inputs."""
 from __future__ import annotations
 from pathlib import Path
 from typing import Tuple, Optional, Any
 import sys
+import argparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -38,92 +16,24 @@ import torch.nn.functional as F
 import tifffile as tiff
 import matplotlib.pyplot as plt
 
-# =========================
-# ✅ 0) 全部参数都写在这里：你只要改这一区域
-# =========================
-DATA_ROOT = r"M:\多时相云修复数据集\s2_asiaWest\S2PatchDataset-0117"
-CKPT_PATH = r".\checkpoints\WaveDH_final_S2awest.pth"
-SAVE_DIR  = r".\s2awest"   # ✅ 所有输出都到这个文件夹
-
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-
-BATCH_SIZE = 1
-NUM_WORKERS = 4
-USE_SPLIT_SUBDIR = True    # 如果你的数据是 ROOT/test/ROIs... 则设 True（root = root / "test"）
+from dataset import S2PatchDataset
+from setup_utils import create_model, S2_ASIAWEST_BANDS
 
 SCALE = 10000.0
-MEAN = None
-STD  = None
-
-# 你现在不需要导出输入/GT
 SAVE_INPUTS_TIF = False
-SAVE_GT_TIF     = False    # ⚠️ 因为 pred 的文件名和 GT 一样，保存 GT 会覆盖 pred（如需可改成 GT_REF__xxx.tif）
-
-# 可视化用的 RGB 波段索引（0-based）
-RGB_IDX = (3, 2, 1)
+SAVE_GT_TIF = False
+RGB_IDX = (2, 1, 0)  # B4, B3, B2 in the selected 10-band array
 CLIP_LO = 2.0
 CLIP_HI = 98.0
-
-# 注意力图配色
 ATT_CMAP = "viridis"
-
 LOG_EVERY = 10
 
 
-# =========================
-# ✅ 1) Dataset
-# =========================
-from dataset import S2PatchDataset
-
-
-# =========================
-# ✅ 2) Build model
-# =========================
-def build_model() -> torch.nn.Module:
-    from models.WaveCloudNet import WaveDH
-    model = WaveDH(
-        input_nc=10,
-        output_nc=10,
-        ngf=32,
-        n_lo_b=2,
-        n_bottles=3
-    )
-    return model
-
-
-def load_checkpoint(model: torch.nn.Module, ckpt_path: str, device: str = "cuda") -> None:
-    ckpt = torch.load(ckpt_path, map_location=device)
-    if isinstance(ckpt, dict) and "state_dict" in ckpt:
-        state = ckpt["state_dict"]
-    else:
-        state = ckpt
-
-    new_state = {}
-    for k, v in state.items():
-        nk = k.replace("module.", "") if isinstance(k, str) else k
-        new_state[nk] = v
-    model.load_state_dict(new_state, strict=False)
-
-
-# =========================
-# Utils
-# =========================
 def ensure_dir(p: str | Path) -> None:
     Path(p).mkdir(parents=True, exist_ok=True)
 
 
-def resolve_patch_dir(patch_id: str) -> Path:
-    """
-    patch_id 是 dataset 返回的相对路径（相对于 root 或 root/test）
-    """
-    root = Path(DATA_ROOT)
-    if USE_SPLIT_SUBDIR:
-        root = root / "test"
-    return root / patch_id
-
-
-def find_single_file(patch_id: str, pattern: str) -> Path:
-    pd = resolve_patch_dir(patch_id)
+def find_single_file(pd: Path, pattern: str) -> Path:
     files = sorted(pd.glob(pattern))
     if len(files) != 1:
         raise RuntimeError(f"Expect exactly 1 file for pattern={pattern} under {pd}, got {len(files)}")
@@ -175,7 +85,7 @@ def make_unique_path(p: Path) -> Path:
     return p.with_name(f"{stem}_dup999{suf}")
 
 
-def save_tif_13band_hwc(
+def save_tif_hwc(
     save_path: str | Path,
     arr: np.ndarray,              # CHW or HWC
     scale: float = 10000.0,
@@ -197,7 +107,7 @@ def save_tif_13band_hwc(
         x = chw.astype(np.float32)
 
     # --- write as HWC with OME metadata (multi-channel single image) ---
-    hwc = np.transpose(x, (1, 2, 0))              # [H,W,C] => [256,256,13]
+    hwc = np.transpose(x, (1, 2, 0))              # [H,W,C] => [256,256,10]
 
     tiff.imwrite(
         str(save_path),
@@ -439,43 +349,52 @@ def save_compare_png_with_att(
 # =========================
 @torch.no_grad()
 def main():
-    ensure_dir(SAVE_DIR)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", required=True, type=Path)
+    parser.add_argument("--checkpoint", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    args = parser.parse_args()
+    if args.output.exists() and any(args.output.iterdir()):
+        raise FileExistsError("Choose an empty output directory")
+    ensure_dir(args.output)
 
     ds = S2PatchDataset(
-        data_root=DATA_ROOT,
+        data_root=args.data_root,
         mode="test",
-        use_split_subdir=USE_SPLIT_SUBDIR,
+        use_split_subdir=True,
         scale=SCALE,
-        mean=MEAN,
-        std=STD,
+        mean=None,
+        std=None,
         augment=False,
         strict=True,
-        band_indices=[1, 2, 3, 4, 5, 6, 7, 8, 11, 12],
+        band_indices=S2_ASIAWEST_BANDS,
     )
     loader = DataLoader(
         ds,
-        batch_size=BATCH_SIZE,
+        batch_size=1,
         shuffle=False,
-        num_workers=NUM_WORKERS,
-        pin_memory=True,
+        num_workers=0,
+        pin_memory=args.device.startswith("cuda"),
     )
 
-    model = build_model().to(DEVICE)
-    load_checkpoint(model, CKPT_PATH, device=DEVICE)
-    model.eval()
+    model = create_model({"dataset_type": "s2asiawest", "device": args.device,
+                          "pretrained_path": args.checkpoint}).eval()
 
-    print(f"[INFO] device      = {DEVICE}")
+    print(f"[INFO] device      = {args.device}")
     print(f"[INFO] samples     = {len(ds)}")
-    print(f"[INFO] data_root   = {DATA_ROOT}")
-    print(f"[INFO] ckpt        = {CKPT_PATH}")
-    print(f"[INFO] save_dir    = {SAVE_DIR}")
+    print(f"[INFO] data_root   = {args.data_root}")
+    print(f"[INFO] ckpt        = {args.checkpoint}")
+    print(f"[INFO] save_dir    = {args.output}")
 
     for bidx, batch in enumerate(loader):
-        cond = batch["cond_image"].to(DEVICE)  # [B,3,C,H,W]
-        gt   = batch["gt_image"].to(DEVICE)    # [B,C,H,W]
+        cond = batch["cond_image"].to(args.device)  # [B,3,C,H,W]
+        gt   = batch["gt_image"].to(args.device)    # [B,C,H,W]
         paths = batch["path"]                  # list[str]
 
         pred, att1, att2 = model(cond)
+        if pred.shape != gt.shape or not torch.isfinite(pred).all():
+            raise ValueError(f"Invalid model output for {paths}")
 
         # ✅ 兜底：如果模型输出是 BHWC，则转成 BCHW
         if torch.is_tensor(pred) and pred.ndim == 4 and pred.shape[-1] <= 20 and pred.shape[1] > 20 and pred.shape[2] > 20:
@@ -492,7 +411,7 @@ def main():
             patch_id = str(paths[i]).replace("\\", "/")
 
             # ✅ 取 GT 的真实文件名（例如 GT__xxx.tif）
-            gt_file = find_single_file(patch_id, "GT__*.tif")
+            gt_file = find_single_file(args.data_root / "test" / patch_id, "GT__*.tif")
             gt_name = gt_file.name
             base = Path(gt_name).stem  # GT__xxx
 
@@ -503,20 +422,22 @@ def main():
             in2_arr  = tensor_to_numpy(cond[i, 1])
             in3_arr  = tensor_to_numpy(cond[i, 2])
 
-            # ✅ 1) 保存 pred tif：文件名与 GT 一样（写到 SAVE_DIR）
-            pred_tif_path = make_unique_path(Path(SAVE_DIR) / gt_name)
-            save_tif_13band_hwc(pred_tif_path, pred_arr, scale=SCALE, out_dtype=np.uint16)
+            # ✅ 1) 保存 pred tif：文件名与 GT 一样（写到 args.output）
+            pred_tif_path = args.output / gt_name
+            if pred_tif_path.exists():
+                raise ValueError(f"Duplicate target name {gt_name}")
+            save_tif_hwc(pred_tif_path, pred_arr, scale=SCALE, out_dtype=np.uint16)
 
             # 可选：保存输入/GT（注意命名避免覆盖）
             if SAVE_INPUTS_TIF:
                 suffix = base.split("GT__")[-1]
-                save_tif_13band_hwc(Path(SAVE_DIR) / f"IN1__{suffix}.tif", in1_arr, scale=SCALE, out_dtype=np.uint16)
-                save_tif_13band_hwc(Path(SAVE_DIR) / f"IN2__{suffix}.tif", in2_arr, scale=SCALE, out_dtype=np.uint16)
-                save_tif_13band_hwc(Path(SAVE_DIR) / f"IN3__{suffix}.tif", in3_arr, scale=SCALE, out_dtype=np.uint16)
+                save_tif_hwc(Path(args.output) / f"IN1__{suffix}.tif", in1_arr, scale=SCALE, out_dtype=np.uint16)
+                save_tif_hwc(Path(args.output) / f"IN2__{suffix}.tif", in2_arr, scale=SCALE, out_dtype=np.uint16)
+                save_tif_hwc(Path(args.output) / f"IN3__{suffix}.tif", in3_arr, scale=SCALE, out_dtype=np.uint16)
 
             if SAVE_GT_TIF:
                 suffix = base.split("GT__")[-1]
-                save_tif_13band_hwc(Path(SAVE_DIR) / f"GT_REF__{suffix}.tif", gt_arr, scale=SCALE, out_dtype=np.uint16)
+                save_tif_hwc(Path(args.output) / f"GT_REF__{suffix}.tif", gt_arr, scale=SCALE, out_dtype=np.uint16)
 
             # ✅ 2) 保存对比 PNG（含注意力）
             in1_rgb  = rgb_visualize_from_any(in1_arr,  rgb_idx=RGB_IDX, clip_percent=(CLIP_LO, CLIP_HI))
@@ -525,7 +446,7 @@ def main():
             pred_rgb = rgb_visualize_from_any(pred_arr, rgb_idx=RGB_IDX, clip_percent=(CLIP_LO, CLIP_HI))
             gt_rgb   = rgb_visualize_from_any(gt_arr,   rgb_idx=RGB_IDX, clip_percent=(CLIP_LO, CLIP_HI))
 
-            png_path = make_unique_path(Path(SAVE_DIR) / f"{base}.png")
+            png_path = make_unique_path(Path(args.output) / f"{base}.png")
 
             # 如果注意力是 batch 级别 tensor，这里取对应样本 i
             att1_i = att1[i] if torch.is_tensor(att1) and att1.ndim >= 1 else att1
@@ -544,8 +465,12 @@ def main():
             print(f"[INFO] processed batches: {bidx+1}/{len(loader)}")
 
     print("[DONE] Inference finished.")
-    print(f"  - Outputs saved in ONE folder: {SAVE_DIR}")
+    print(f"  - Outputs saved in ONE folder: {args.output}")
 
 
 if __name__ == "__main__":
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
     main()

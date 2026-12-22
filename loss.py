@@ -52,7 +52,7 @@ def ssim(img1, img2, window_size=11, size_average=True):
 
 
 class MultiLoss(nn.Module):
-    def __init__(self, device, alpha=0.3, gamma=0.05, delta=0.05):
+    def __init__(self, device, alpha=0.3, gamma=0.05, delta=0.05, signed_rgb=True):
         super().__init__()
         self.alpha = alpha  # 光谱损失权重
         self.gamma = gamma  # 梯度损失权重
@@ -60,6 +60,11 @@ class MultiLoss(nn.Module):
 
         # 确保设备设置正确
         self.device = device
+        self.signed_rgb = signed_rgb
+
+    def _unit_range(self, image):
+        # Old and New use signed RGB. AsiaWest is already scaled by 10000.
+        return (image + 1.0) * 0.5 if self.signed_rgb else image
 
     def spectral_loss(self, output, target):
         """光谱一致性损失"""
@@ -76,8 +81,8 @@ class MultiLoss(nn.Module):
 
     def gradient_loss(self, output, target):
         # 同理，梯度在 [0,1] 域内计算更匹配 SSIM 的尺度
-        out01 = (output + 1.0) * 0.5
-        tgt01 = (target + 1.0) * 0.5
+        out01 = self._unit_range(output)
+        tgt01 = self._unit_range(target)
         odx, ody = self._image_gradients(out01)
         tdx, tdy = self._image_gradients(tgt01)
         return F.l1_loss(odx, tdx) + F.l1_loss(ody, tdy)
@@ -94,9 +99,8 @@ class MultiLoss(nn.Module):
         return dx, dy
 
     def ssim_loss(self, img1, img2, window_size=11, size_average=True):
-        # 将 [-1,1] -> [0,1]
-        img1_01 = (img1 + 1.0) * 0.5
-        img2_01 = (img2 + 1.0) * 0.5
+        img1_01 = self._unit_range(img1)
+        img2_01 = self._unit_range(img2)
         ssim_value = ssim(img1_01, img2_01, window_size, size_average)  # C1/C2 对应 max_val=1
         return 1 - ssim_value
 

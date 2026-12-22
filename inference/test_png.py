@@ -1,3 +1,4 @@
+import argparse
 import torch
 from torch.utils.data import DataLoader
 import numpy as np
@@ -167,7 +168,7 @@ def save_images_for_fid(images, base_filename, fid_dir):
         Image.fromarray(img).save(save_path)
 
 
-def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visualize_attention=False):
+def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visualize_attention=False, split_dir=None):
     """
     模型推理函数，保存去云结果图像为PNG文件，并计算基于RGB的PSNR、SSIM、SAM、LPIPS和FID指标
 
@@ -180,6 +181,8 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
         visualize_attention (bool): 是否可视化注意力图
     """
     # 创建保存目录
+    if Path(save_dir).exists() and any(Path(save_dir).iterdir()):
+        raise FileExistsError("Use an empty output directory to avoid mixing evaluation runs")
     os.makedirs(save_dir, exist_ok=True)
 
     # 创建可视化目录
@@ -189,7 +192,7 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
 
     # 初始化模型
     model = WaveDH(input_nc=3, output_nc=3, ngf=32, n_lo_b=2, n_bottles=3).to(device)
-    model.load_state_dict(torch.load(model_path, map_location=device))
+    model.load_state_dict(torch.load(model_path, map_location="cpu", weights_only=True), strict=True)
     model.eval()
 
     # 初始化LPIPS模型
@@ -203,7 +206,7 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
     os.makedirs(fid_real_dir, exist_ok=True)
 
     # 加载测试数据集
-    test_dataset = Sen2_MTC_New_Multi(data_root=data_root, mode="test")
+    test_dataset = Sen2_MTC_New_Multi(data_root=data_root, mode="test", split_dir=split_dir)
     test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
 
     # 初始化指标累计器
@@ -243,6 +246,8 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
                 # 提取预测和真实图像
                 pred_tensor = outputs[sample_idx]
                 gt_tensor = gt_images[sample_idx]
+                if not torch.isfinite(pred_tensor).all() or not torch.isfinite(gt_tensor).all():
+                    raise ValueError(f"Non-finite prediction or target for {filenames[sample_idx]}")
                 cloudy_input = cloudy_seq[sample_idx]  # 获取当前样本的输入序列
 
                 # 处理预测图像为RGB（获取uint8和float32两个版本）
@@ -268,11 +273,7 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
                 sam_val = calculate_sam_rgb(gt_uint8, pred_uint8)
 
                 # 计算LPIPS指标
-                try:
-                    lpips_val = calculate_lpips(lpips_model, gt_uint8, pred_uint8, device)
-                except Exception as e:
-                    print(f"Error calculating LPIPS for {base_filename}: {str(e)}")
-                    lpips_val = float('nan')
+                lpips_val = calculate_lpips(lpips_model, gt_uint8, pred_uint8, device)
 
                 # 记录指标
                 psnr_values.append(psnr_val)
@@ -300,7 +301,7 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
                         att_layer1=[a[sample_idx].cpu() for a in att_layer1],  # 第一层注意力图
                         att_layer2=[a[sample_idx].cpu() for a in att_layer2]  # 第二层注意力图
                     )
-                    print(f"Visualization saved to {vis_dir}/epoch_{batch_idx:03d}.png")
+                    print(f"Visualization saved to {vis_dir}")
 
                 print("-----------------------------")
 
@@ -312,11 +313,7 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
     avg_lpips = np.nanmean(lpips_values)
 
     # 计算FID指标（需要安装clean-fid库）
-    try:
-        fid_value = fid.compute_fid(fid_real_dir, fid_gen_dir, device=device, num_workers=0)
-    except Exception as e:
-        print(f"Error calculating FID: {str(e)}")
-        fid_value = float('nan')
+    fid_value = fid.compute_fid(fid_real_dir, fid_gen_dir, device=device, num_workers=0)
 
     # 保存指标到文本文件
     metrics_path = os.path.join(results_dir, "metrics_summary.txt")
@@ -347,21 +344,16 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
 
 
 if __name__ == "__main__":
-    # 配置参数
-    config = {
-        "model_path": r"D:\研究生\论文代码\paper3\checkpoints\model_ablation\Sen_New\train_logs_loss_new_no_cnlm.pth",
-        "data_root": r"E:\beifen\SENMS_NEW\CTGAN\CTGAN\Sen2_MTC\dataset",
-        "save_dir": r"D:\研究生\论文代码\paper3\inference_results\new\model_ablation\inference_results_new_no_cnlm",
-        "batch_size": 2,
-        "device": "cuda" if torch.cuda.is_available() else "cpu",
-        "visualize_attention": True  # 添加可视化标志位
-    }
-    # 执行推理
-    inference(
-        model_path=config["model_path"],
-        data_root=config["data_root"],
-        save_dir=config["save_dir"],
-        batch_size=config["batch_size"],
-        device=config["device"],
-        visualize_attention = config["visualize_attention"]  # 传递可视化标志
-    )
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    parser = argparse.ArgumentParser(description="Run RGB inference and evaluate paired samples.")
+    parser.add_argument("--data-root", required=True)
+    parser.add_argument("--split-dir", help="Directory containing test.txt (defaults to the dataset root)")
+    parser.add_argument("--checkpoint", dest="model_path", required=True)
+    parser.add_argument("--output", dest="save_dir", required=True)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--visualize-attention", action="store_true")
+    inference(**vars(parser.parse_args()))

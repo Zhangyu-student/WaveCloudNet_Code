@@ -74,22 +74,8 @@ def log_results(writer_csv, epoch, train_loss, results, loss_components):
 def visualize_results(model, test_loader, config, epoch, writer):
     model.eval()
 
-    # --- 1. 确定要可视化的通道数量 ---
-    # 如果是 Landsat，输入是 7 通道，但我们只可视化前 3 通道 (RGB或自定义组合)
-    if config['dataset_type'] == 'landsat':
-        vis_channels = 7  # 输入通道数
-        # 我们只选择前 3 个通道进行可视化。
-        # 注意：这假设 Landsat 的前 3 个通道是适合直接可视化的 (如 B4, B3, B2 组合)
-        channel_indices = [0, 1, 2]
-    elif config['dataset_type'] == 's2asiawest':
-        vis_channels = 13  # 输入通道数
-        # 我们只选择前 3 个通道进行可视化。
-        # 注意：这假设 Landsat 的前 3 个通道是适合直接可视化的 (如 B4, B3, B2 组合)
-        channel_indices = [1, 2, 3]
-    else:
-        # 对于 Sen2_MTC_New_Multi 和 MultipleDataset，输入就是 3 或 4 个通道，但输出是 3个通道的可视化
-        vis_channels = 3  # 假设所有非Landsat数据集的GT是3通道RGB
-        channel_indices = [0, 1, 2]
+    # AsiaWest's selected bands start with B2, B3, B4 (blue, green, red).
+    channel_indices = [2, 1, 0] if config['dataset_type'] == 's2asiawest' else [0, 1, 2]
 
     with torch.no_grad():
         # 创建临时加载器实现随机采样
@@ -112,7 +98,6 @@ def visualize_results(model, test_loader, config, epoch, writer):
         test_target = sample_batch["gt_image"].to(config['device'])
 
         # 确保输入cond_image的通道数与模型输入匹配，这里假设模型输入是 (B, T, C, H, W)
-        # T=3 (时相数), C=通道数 (3或7)
         # model(test_input) 假设能正确处理 (B, 3, C, H, W)
         test_output, att_layer1, att_layer2 = model(test_input)
 
@@ -136,7 +121,7 @@ def visualize_results(model, test_loader, config, epoch, writer):
 
         # ----------------------------------------
 
-        vis_path = visualize_comparison(
+        visualize_comparison(
             cloudy_input=input_vis,
             output=output_vis,
             target=target_vis,
@@ -146,7 +131,8 @@ def visualize_results(model, test_loader, config, epoch, writer):
             att_layer2=[a[random_idx].cpu() for a in att_layer2]
         )
 
-        if vis_path and os.path.exists(vis_path):
+        vis_path = os.path.join(config["vis_dir"], f"epoch_{epoch}.png")
+        if os.path.exists(vis_path):
             try:
                 from PIL import Image
                 import numpy as np

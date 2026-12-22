@@ -46,6 +46,8 @@ Sen2_MTC/
 multipleImage/
 
 # Inference and evaluation outputs
+results/
+inception-2015-12-05.pt
 inference_results*/
 evaluation_results*/
 s2awest_result/

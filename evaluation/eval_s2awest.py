@@ -1,3 +1,5 @@
+import argparse
+from pathlib import Path
 import os
 import numpy as np
 import rasterio
@@ -42,11 +44,15 @@ def evaluate_images(src_dir, ref_dir, save_dir, band_mapping):
     """评估图像，并输出全数据集级别的 Taylor 元素"""
     os.makedirs(save_dir, exist_ok=True)
 
-    band_files_ref = sorted([f for f in os.listdir(ref_dir) if f.endswith('.tif')])
-    band_files_src = sorted([f for f in os.listdir(src_dir) if f.endswith('.tif')])
-
-    if len(band_files_ref) != len(band_files_src):
-        logging.warning(f"参考图像数量({len(band_files_ref)})与源图像数量({len(band_files_src)})不一致，将按 zip 后的最小数量处理。")
+    # Match every prediction by target filename, including nested test folders.
+    references = {}
+    for path in Path(ref_dir).rglob("GT__*.tif"):
+        if path.name in references:
+            raise ValueError(f"Ambiguous reference filename {path.name}")
+        references[path.name] = path
+    predictions = {p.name: p for p in Path(src_dir).glob("GT__*.tif")}
+    if not references or references.keys() != predictions.keys():
+        raise ValueError("Expected matching, nonempty sets of GT__*.tif filenames")
 
     # 用于累计每个波段的所有像素
     band_accumulator = {
@@ -62,18 +68,16 @@ def evaluate_images(src_dir, ref_dir, save_dir, band_mapping):
     per_band_psnr = {band_idx: [] for band_idx in band_mapping.keys()}
     per_band_ssim = {band_idx: [] for band_idx in band_mapping.keys()}
 
-    for idx, (ref_file, src_file) in enumerate(zip(band_files_ref, band_files_src)):
-        logging.info(f"正在处理文件 {idx + 1}/{min(len(band_files_ref), len(band_files_src))}: {ref_file} vs {src_file}")
-
-        ref_path = os.path.join(ref_dir, ref_file)
-        src_path = os.path.join(src_dir, src_file)
-
+    for name, ref_path in sorted(references.items()):
+        src_path = predictions[name]
         with rasterio.open(ref_path) as ref_src:
             ref_img = normalize_image(ref_src.read())
 
         with rasterio.open(src_path) as src_src:
             src_img = normalize_image(src_src.read())
 
+        if ref_img.shape[0] != 13 or src_img.shape[0] != 10 or ref_img.shape[1:] != src_img.shape[1:]:
+            raise ValueError(f"Expected aligned 13-band target and 10-band prediction for {name}")
         for band_idx, mapped_band_idx in band_mapping.items():
             ref_band = ref_img[mapped_band_idx - 1]
             src_band = src_img[band_idx - 1]
@@ -141,36 +145,11 @@ def evaluate_images(src_dir, ref_dir, save_dir, band_mapping):
     return taylor_elements
 
 
-# =========================
-# 使用示例
-# =========================
-src_directory = r'E:\研究生\研究生科研学习\paper3\s2awest'
-ref_directory = r'M:\多时相云修复数据集\s2_asiaWest\S2PatchDataset-0117\test_GT'
-save_directory = r'./s2awest_result'
-
-# 10 波段 -> 13 波段映射
-band_mapping = {
-    1: 2,
-    2: 3,
-    3: 4,
-    4: 5,
-    5: 6,
-    6: 7,
-    7: 8,
-    8: 9,
-    9: 12,
-    10: 13
-}
-
-taylor_elements = evaluate_images(src_directory, ref_directory, save_directory, band_mapping)
-
-print("最终用于 Taylor 图的元素：")
-for i in range(len(taylor_elements['mean_ref'])):
-    print(
-        f"Band {i+1}: "
-        f"mean_ref={taylor_elements['mean_ref'][i]:.6f}, "
-        f"mean_test={taylor_elements['mean_test'][i]:.6f}, "
-        f"std_ref={taylor_elements['std_ref'][i]:.6f}, "
-        f"std_test={taylor_elements['std_test'][i]:.6f}, "
-        f"corr={taylor_elements['corr_coeff'][i]:.6f}"
-    )
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Compare 10-band predictions with 13-band targets")
+    parser.add_argument("--predictions", required=True)
+    parser.add_argument("--references", required=True)
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+    band_mapping = dict(enumerate([2, 3, 4, 5, 6, 7, 8, 9, 12, 13], start=1))
+    evaluate_images(args.predictions, args.references, args.output, band_mapping)

@@ -561,94 +561,58 @@ class Landsat(data.Dataset):
 
 
 class Sen2_MTC_New_Multi(data.Dataset):
-    def __init__(self, data_root, mode='train'):
+    """Load three cloudy observations and the corresponding RGB target."""
+
+    @staticmethod
+    def read_tiles(split_dir, mode):
+        path = Path(split_dir) / f"{mode}.txt"
+        tiles = np.loadtxt(path, dtype=str, ndmin=1, encoding="utf-8-sig")
+        if not len(tiles) or tiles.ndim != 1 or len(set(tiles)) != len(tiles):
+            raise ValueError(f"Expected one unique tile per line in {path}")
+        return tiles
+
+    def __init__(self, data_root, mode='train', split_dir=None):
         self.data_root = data_root
         self.mode = mode
         self.filepair = []
         self.image_name = []
 
-        if mode == 'train':
-            self.tile_list = np.loadtxt(os.path.join(
-                self.data_root, 'train.txt'), dtype=str)
-        elif mode == 'val':
-            self.data_augmentation = None
-            self.tile_list = np.loadtxt(
-                os.path.join(self.data_root, 'val.txt'), dtype=str)
-        elif mode == 'test':
-            self.data_augmentation = None
-            self.tile_list = np.loadtxt(
-                os.path.join(self.data_root, 'test.txt'), dtype=str)
+        if mode not in ("train", "val", "test"):
+            raise ValueError(f"Unknown split: {mode}")
+        self.tile_list = self.read_tiles(split_dir or data_root, mode)
         for tile in self.tile_list:
-            image_name_list = [image_name.split('.')[0] for image_name in os.listdir(
-                os.path.join(self.data_root, 'Sen2_MTC', tile, 'cloudless'))]
+            folder = Path(data_root) / "Sen2_MTC" / tile
+            if not (folder / "cloudless").is_dir():
+                raise FileNotFoundError(folder / "cloudless")
+            for target in sorted((folder / "cloudless").glob("*.tif")):
+                inputs = [str(folder / "cloud" / f"{target.stem}_{t}.tif") for t in range(3)]
+                self.filepair.append(inputs + [str(target)])
+                self.image_name.append(target.stem)
 
-            for image_name in image_name_list:
-                image_cloud_path0 = os.path.join(
-                    self.data_root, 'Sen2_MTC', tile, 'cloud', image_name + '_0.tif')
-                image_cloud_path1 = os.path.join(
-                    self.data_root, 'Sen2_MTC', tile, 'cloud', image_name + '_1.tif')
-                image_cloud_path2 = os.path.join(
-                    self.data_root, 'Sen2_MTC', tile, 'cloud', image_name + '_2.tif')
-                image_cloudless_path = os.path.join(
-                    self.data_root, 'Sen2_MTC', tile, 'cloudless', image_name + '.tif')
-
-                self.filepair.append(
-                    [image_cloud_path0, image_cloud_path1, image_cloud_path2, image_cloudless_path])
-                self.image_name.append(image_name)
-
-        self.augment_rotation_param = np.random.randint(
-            0, 4, len(self.filepair))
+        self.augment_rotation_param = np.random.randint(0, 4, len(self.filepair))
         self.augment_flip_param = np.random.randint(0, 3, len(self.filepair))
-        self.index = 0
 
     def __getitem__(self, index):
-        cloud_image_path0, cloud_image_path1, cloud_image_path2 = self.filepair[
-            index][0], self.filepair[index][1], self.filepair[index][2]
-        cloudless_image_path = self.filepair[index][3]
-        image_cloud0 = self.image_read(cloud_image_path0)
-        image_cloud1 = self.image_read(cloud_image_path1)
-        image_cloud2 = self.image_read(cloud_image_path2)
-        image_cloudless = self.image_read(cloudless_image_path)
-
-        # return [image_cloud0, image_cloud1, image_cloud2], image_cloudless, self.image_name[index]
-        ret = {}
-        ret['gt_image'] = image_cloudless[:3, :, :]
-        ret['cond_image'] = torch.cat([image_cloud0[:3, :, :].unsqueeze(0), image_cloud1[:3, :, :].unsqueeze(0),
-                                       image_cloud2[:3, :, :].unsqueeze(0)], dim=0)
-        ret['path'] = self.image_name[index] + ".png"
-        return ret
+        # Keep all three frames and the target aligned even with shuffled workers.
+        images = [self.image_read(path, index)[:3] for path in self.filepair[index]]
+        return {"cond_image": torch.stack(images[:3]), "gt_image": images[3],
+                "path": self.image_name[index] + ".png"}
 
     def __len__(self):
         return len(self.filepair)
 
-    def image_read(self, image_path):
+    def image_read(self, image_path, index=0):
         img = tiff.imread(image_path)
-        img = (img / 1.0).transpose((2, 0, 1))
-
-        if self.mode == 'train':
-            if not self.augment_flip_param[self.index // 4] == 0:
-                img = np.flip(img, self.augment_flip_param[self.index // 4])
-            if not self.augment_rotation_param[self.index // 4] == 0:
-                img = np.rot90(
-                    img, self.augment_rotation_param[self.index // 4], (1, 2))
-            self.index += 1
-
-        if self.index // 4 >= len(self.filepair):
-            self.index = 0
-
-        image = torch.from_numpy((img.copy())).float()
-        image = image / 10000.0
-        mean = torch.as_tensor([0.5, 0.5, 0.5, 0.5],
-                               dtype=image.dtype, device=image.device)
-        std = torch.as_tensor([0.5, 0.5, 0.5, 0.5],
-                              dtype=image.dtype, device=image.device)
-        if mean.ndim == 1:
-            mean = mean.view(-1, 1, 1)
-        if std.ndim == 1:
-            std = std.view(-1, 1, 1)
-        image.sub_(mean).div_(std)
-
-        return image
+        if img.ndim != 3 or img.shape[-1] not in (3, 4):
+            raise ValueError(f"Expected HWC RGB or RGB+NIR TIFF at {image_path}, got {img.shape}")
+        img = img.transpose((2, 0, 1))
+        if self.mode == "train":
+            flip = self.augment_flip_param[index]
+            if flip:
+                img = np.flip(img, flip)
+            img = np.rot90(img, self.augment_rotation_param[index], (1, 2))
+        image = torch.from_numpy(img.astype(np.float32, copy=True))
+        return (image / 10000.0 - 0.5) / 0.5
 
 
 class MultipleDataset(VisionDataset):
@@ -680,8 +644,6 @@ class MultipleDataset(VisionDataset):
         cloudy_2_ir_pathname = os.path.join(
             root, self.SUBFOLDERS[0], "*_2_ir.jpg")
 
-        clear_pathname = os.path.join(root, self.SUBFOLDERS[1], "*")
-
         self.cloudy_0_rgb_paths = sorted(glob.glob(cloudy_0_rgb_pathname))
         self.cloudy_1_rgb_paths = sorted(glob.glob(cloudy_1_rgb_pathname))
         self.cloudy_2_rgb_paths = sorted(glob.glob(cloudy_2_rgb_pathname))
@@ -690,7 +652,12 @@ class MultipleDataset(VisionDataset):
         self.cloudy_1_ir_paths = sorted(glob.glob(cloudy_1_ir_pathname))
         self.cloudy_2_ir_paths = sorted(glob.glob(cloudy_2_ir_pathname))
 
-        self.clear_paths = sorted(glob.glob(clear_pathname))
+        self.clear_paths = sorted(glob.glob(os.path.join(root, self.SUBFOLDERS[1], "*.jpg")))
+        ids = [Path(path).stem for path in self.clear_paths]
+        for frame, paths in enumerate((self.cloudy_0_rgb_paths, self.cloudy_1_rgb_paths,
+                                       self.cloudy_2_rgb_paths)):
+            if [Path(path).stem for path in paths] != [f"{name}_{frame}" for name in ids]:
+                raise ValueError(f"Mismatched clear and cloudy frame {frame} filenames in {root}")
 
     def __getitem__(self, index: int) -> Tuple[Any, Any]:
         cloudy_0_rgb = Image.open(
@@ -746,36 +713,4 @@ class MultipleDataset(VisionDataset):
         return ret
 
     def __len__(self) -> int:
-        print("len(total_data) =", len(self.clear_paths))
         return len(self.clear_paths)
-
-
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
-
-    for item in MultipleDataset(data_root=r"D:\研究生\论文代码\dataset\multipleImage", band=3):
-        print(item["cond_image"].shape, item["cond_image"].dtype)
-        print(item["gt_image"].shape, item["gt_image"].dtype)
-        print(item["path"].replace("\\", "/"))
-
-        plt.figure(figsize=(8, 32), dpi=300)
-
-        plt.subplot(1, 4, 1)
-        plt.title("cond_image_0")
-        plt.imshow(item["cond_image"][0, ...].permute(1, 2, 0) * 0.5 + 0.5)
-
-        plt.subplot(1, 4, 2)
-        plt.title("cond_image_1")
-        plt.imshow(item["cond_image"][1, ...].permute(1, 2, 0) * 0.5 + 0.5)
-
-        plt.subplot(1, 4, 3)
-        plt.title("cond_image_2")
-        plt.imshow(item["cond_image"][2, ...].permute(1, 2, 0) * 0.5 + 0.5)
-
-        plt.subplot(1, 4, 4)
-        plt.title("gt_image")
-        plt.imshow(item["gt_image"].permute(1, 2, 0) * 0.5 + 0.5)
-
-        plt.savefig("paired.png", bbox_inches="tight")
-
-        break

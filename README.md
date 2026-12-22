@@ -1,219 +1,71 @@
 # WaveCloudNet
 
-Official implementation of **WaveCloudNet**, a multi-temporal remote sensing cloud removal model.
+**[WaveCloudNet: Wavelet-Guided Reliability Fusion for Mask-free Multi-Temporal Cloud Removal](https://doi.org/10.1109/JSTARS.2026.3762548)**
 
-> Paper status: **under review**.  
-> The paper title, author list, venue, and citation information will be updated after the review process.
+Yu Zhang, Lijia Huang, Yang Yang, Guangyao Zhou, and Hairong Tang
 
-## Paper
+*IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing* (JSTARS), 2026
 
-- **Title:** `WaveCloudNet: Learning Implicit Cloud Distributions for Multitemporal Cloud Removal.`
-- **Authors:** `Zhang Yu`
-- **Affiliation:** `AirCAS`
-- **Status:** Under review
-- **Code:** Training and inference code for reproducing the main model
+[Paper](https://doi.org/10.1109/JSTARS.2026.3762548) · [Pretrained models](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/tag/v1.0.0) · [Inference](#inference) · [Reproduction guide](REPRODUCE.md) · [Citation](#citation)
 
-If you use this repository, please cite the paper after the final bibliographic information is available.
+WaveCloudNet reconstructs a cloud-free optical image from **three co-registered cloudy observations** of the same scene. Training uses paired clear targets. The model requires no external cloud masks for supervision or inference.
 
-## Overview
+![WaveCloudNet combines wavelet features with attention-guided temporal fusion](assets/model_architecture.png)
 
-WaveCloudNet is designed for cloud removal from multi-temporal remote sensing images. The model takes several cloudy observations from different dates and reconstructs a cloud-free target image by combining wavelet-domain features, frequency-aware cloud attention, and multi-temporal feature fusion.
+The encoder decomposes each observation into wavelet subbands. **Frequency-Aware Cloud Attention (FACA)** combines color and high-frequency responses to estimate spatially varying cloud contamination. **Cloud-aware Temporal Fusion (CATF)** uses the complementary reliability weights to aggregate observations at each location. Fourier-domain enhancement and cloud-aware non-local processing refine the fused representation before inverse wavelet reconstruction.
 
-This open-source version keeps the core code needed for training and inference. Ablation experiments, temporary visualization scripts, generated results, checkpoints, and large datasets are excluded from the repository.
+## Results and pretrained models
 
-## Model Architecture
+The table reports the paper's test results. Each checkpoint links directly to a PyTorch state dictionary in [release v1.0.0](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/tag/v1.0.0).
 
-![WaveCloudNet architecture](assets/model_architecture.png)
+| Dataset | Test groups | Channels | PSNR ↑ (dB) | SSIM ↑ | LPIPS ↓ | FID ↓ | Weights |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Sen2_MTC_Old | 313 | 3 | 28.625 | 0.861 | 0.289 | 86.299 | [Old · .pth](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/download/v1.0.0/WaveDH_final_Sen2_old_retrain.pth) |
+| Sen2_MTC_New | 687 | 3 | 19.708 | 0.678 | 0.290 | 79.876 | [New · .pth](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/download/v1.0.0/WaveDH_final_Sen2_new.pth) |
+| Sen2_AsiaWest | 262 | 10 | 26.20 | 0.8526 | — | — | [AsiaWest · .pth](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/download/v1.0.0/WaveDH_final_S2awest.pth) |
 
-## Results Preview
+Old and New use RGB evaluation. AsiaWest reports mean per-band PSNR and SSIM over ten Sentinel-2 bands. The [reproduction guide](REPRODUCE.md) details the image conversion and split used for each benchmark.
 
-The following examples are generated from local inference outputs and are provided only as qualitative previews.
-
-![WaveCloudNet demo](assets/result_demo.gif)
-
-
-## Quantitative Results
-
-### Sen_MTC_Old
-
-- **Checkpoint link:** `will be updated soon`
-
-| Method |    PSNR ↑ |   SSIM ↑ |  LPIPS ↓ | FID ↓ |
-| --- |----------:|---------:|---------:|----------:|
-| WaveCloudNet | `28.6023` | `0.8613` | `0.2998` | `88.0075` |
-
-### Sen_MTC_New
-
-- **Checkpoint link:** `will be updated soon`
-
-| Method |    PSNR ↑ |   SSIM ↑ |  LPIPS ↓ |     FID ↓ |
-| --- |----------:|---------:|---------:|----------:|
-| WaveCloudNet | `19.7079` | `0.6776` | `0.2897` | `79.8761` |
-
-## Repository Structure
-
-```text
-.
-├── assets/                 # Lightweight images used by README
-├── evaluation/             # Offline evaluation scripts
-├── inference/              # Inference scripts
-├── models/
-│   ├── WaveCloudNet.py      # Main model definition
-│   ├── BSRN_arch.py         # Basic convolution blocks
-│   └── torch_wavelets.py    # Wavelet transform modules
-├── dataset.py               # Dataset definitions
-├── base_dataset.py          # Base dataset utilities
-├── setup_utils.py           # Dataloader and model construction
-├── loss.py                  # Training losses
-├── metrics.py               # Image quality metrics
-├── training_utils.py        # Logging, validation, and checkpoint helpers
-├── train.py                 # Training entry point
-└── requirements.txt
-```
-
-## Environment
-
-The code has been used with Python 3.9-3.11 and PyTorch. A CUDA-enabled GPU is recommended for training.
-
-Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-The dependency file also includes image readers and evaluation packages used by the inference scripts, such as `tifffile`, `opencv-python`, `rasterio`, `scipy`, `lpips`, and `clean-fid`.
-
-## Data Preparation
-
-This repository supports several dataset styles through `dataset.py`.
-
-### `new_multi`
-
-Expected files:
-
-```text
-DATA_ROOT/
-├── train.txt
-├── val.txt
-├── test.txt
-└── Sen2_MTC/
-    └── <tile>/
-        ├── cloud/
-        └── cloudless/
-```
-
-### `old_multi`
-
-Expected files:
-
-```text
-DATA_ROOT/
-└── multipleImage/
-    ├── cloudy/
-    │   ├── xxx_0.jpg
-    │   ├── xxx_1.jpg
-    │   └── xxx_2.jpg
-    └── clear/
-        └── xxx.jpg
-```
-
-### `s2asiawest`
-
-Expected files:
-
-```text
-DATA_ROOT/
-├── train/
-├── val/
-└── test/
-    └── .../patch_xxxxxx/
-        ├── GT__xxx.tif
-        ├── IN1__xxx.tif
-        ├── IN2__xxx.tif
-        └── IN3__xxx.tif
-```
-
-## Training
-
-Edit the `config` dictionary in `train.py`, especially:
-
-- `data_root`
-- `dataset_type`
-- `batch_size`
-- `num_epochs`
-- `save_dir`
-- `pretrained_path`
-- `log_file`
-
-Then run:
-
-```bash
-python train.py
-```
-
-The training pipeline builds the model through `setup_utils.py`, which currently imports:
-
-```python
-from models.WaveCloudNet import WaveDH
-```
-
-Training outputs such as checkpoints, TensorBoard logs, and intermediate visualizations are intentionally ignored by Git.
+![Qualitative examples of multi-temporal cloud removal](assets/result_demo.gif)
 
 ## Inference
 
-Use the script matching your dataset:
+Run commands from the repository root. The tested environment used Python 3.12, PyTorch 2.11 and torchvision 0.26. Install a PyTorch build compatible with your hardware.
 
 ```bash
-python inference/test_png.py
-python inference/test_png_old.py
-python inference/test_s2awest.py
+git clone https://github.com/Zhangyu-student/WaveCloudNet_Code.git
+cd WaveCloudNet_Code
+python -m pip install -r requirements.txt
 ```
 
-Each inference script loads `models.WaveCloudNet.WaveDH`, restores a checkpoint, runs batch inference, and saves prediction results.
+Download the checkpoint for your input format into `checkpoints/`. The [SHA256SUMS](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/download/v1.0.0/SHA256SUMS) file lists the three checksums. **Old and New have identical tensor shapes but different learned weights and input scaling.** Use the matching file even when both load successfully.
 
-## Checkpoints
-
-Model weights are not included in the Git repository because they are large binary files. Recommended release options:
-
-- GitHub Releases
-- Zenodo
-- Google Drive / OneDrive / Baidu Netdisk
-
-Place downloaded checkpoints under:
-
-```text
-checkpoints/
-```
-
-Then update the checkpoint path in the corresponding training or inference script.
-
-## Evaluation
-
-Offline evaluation scripts are placed under `evaluation/`.
+For a single scene, replace the three example paths with aligned 256 × 256 patches in temporal order. No reference image or dataset split is needed. Add `--device cpu` to run on the CPU.
 
 ```bash
-python evaluation/eval.py
-python evaluation/eval_by_different_cloud_new.py
-python evaluation/eval_by_different_cloud_old.py
-python evaluation/eval_multi_folders.py
-python evaluation/eval_s2awest.py
+python -m inference.predict --dataset old_multi --checkpoint checkpoints/WaveDH_final_Sen2_old_retrain.pth --inputs scene_0.jpg scene_1.jpg scene_2.jpg --output results/old
+python -m inference.predict --dataset new_multi --checkpoint checkpoints/WaveDH_final_Sen2_new.pth --inputs scene_0.tif scene_1.tif scene_2.tif --output results/new
+python -m inference.predict --dataset s2asiawest --checkpoint checkpoints/WaveDH_final_S2awest.pth --inputs IN1.tif IN2.tif IN3.tif --output results/asia
 ```
 
-The project includes PSNR, SSIM, SAM, LPIPS, and FID evaluation utilities. FID may require an Inception model file such as `inception-2015-12-05.pt`; this file is not part of the repository and should be downloaded or generated according to the evaluation library requirements.
+| Configuration | One observation | Output |
+| --- | --- | --- |
+| `old_multi` | 8-bit RGB JPEG | `prediction.png`, RGB |
+| `new_multi` | Sentinel-2 TIFF, first three channels in RGB order, DN scale 10,000 | `prediction.png`, contrast-stretched RGB |
+| `s2asiawest` | 13-band Sentinel-2 TIFF in native band order, DN scale 10,000 | `prediction.tif`, ten bands, unsigned 16-bit |
+
+The implementation retains the original class name [`WaveDH`](models/WaveCloudNet.py). The model maps `[B, 3, C, 256, 256]` to a reconstructed image `[B, C, 256, 256]` and two lists of attention maps. The RGB and multispectral variants have 4,999,580 and 5,012,579 trainable parameters, respectively. Each checkpoint contains 598 parameter tensors and 67 buffers. Loading uses `weights_only=True` and `strict=True`.
+
+For dataset layouts, batch inference, metric computation and training, see [Reproducing the experiments](REPRODUCE.md).
 
 ## Citation
 
-The paper is currently under review. Citation information will be added after acceptance.
-
 ```bibtex
-@article{wavecloudnet2026,
-  title   = {<paper title>},
-  author  = {<author list>},
-  journal = {Under review},
-  year    = {2026}
+@article{zhang2026wavecloudnet,
+  author  = {Zhang, Yu and Huang, Lijia and Yang, Yang and Zhou, Guangyao and Tang, Hairong},
+  title   = {{WaveCloudNet}: Wavelet-Guided Reliability Fusion for Mask-free Multi-Temporal Cloud Removal},
+  journal = {IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing},
+  year    = {2026},
+  doi     = {10.1109/JSTARS.2026.3762548}
 }
 ```
-
-## License
-
-Please add a license before public release, for example `MIT`, `Apache-2.0`, or a research-only license depending on your publication and dataset constraints.
