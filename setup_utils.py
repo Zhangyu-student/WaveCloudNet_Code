@@ -24,13 +24,29 @@ def old_multi_splits(data_root):
     return random_split(dataset, (2504, 313, 313), generator=torch.Generator().manual_seed(2022))
 
 
+def _check_asia_splits(root, train, valid):
+    """Compare patch identifiers without reading any test images."""
+    root = Path(root)
+    train_ids = {s["id"] for s in train.samples}
+    val_ids = {s["id"] for s in valid.samples} if valid is not None else set()
+    duplicate = train_ids & val_ids
+    if duplicate:
+        raise ValueError(f"AsiaWest train/val patch overlap: {min(duplicate)}")
+    test = root / "test"
+    if test.is_dir():
+        # IDs include the region and ROI, not just the patch number.
+        for key in train_ids | val_ids:
+            if (test / key).is_dir():
+                raise ValueError(f"AsiaWest patch also appears in test/: {key}")
+
+
 def create_dataloaders(config):
-    """Set up loaders for training and monitoring."""
+    """Return the training loader and an optional independent validation loader."""
     name, root = config["dataset_type"], config["data_root"]
     if name == "old_multi":
         train, valid, _ = old_multi_splits(root)
     elif name == "new_multi":
-        split_dir = config.get("split_dir") or root
+        split_dir = config.get("split_dir") or Sen2_MTC_New_Multi.DEFAULT_SPLIT_DIR
         train = Sen2_MTC_New_Multi(root, mode="train", split_dir=split_dir)
         valid = Sen2_MTC_New_Multi(root, mode="val", split_dir=split_dir)
         test_tiles = Sen2_MTC_New_Multi.read_tiles(split_dir, "test")
@@ -41,22 +57,23 @@ def create_dataloaders(config):
         options = dict(data_root=root, use_split_subdir=True, scale=10000.0,
                        band_indices=S2_ASIAWEST_BANDS)
         train = S2PatchDataset(mode="train", augment=True, **options)
-        # The two-split release has train/ and test/. Prefer a separate val/ if available.
-        split = "val" if (Path(root) / "val").is_dir() else "test"
-        valid = S2PatchDataset(mode=split, augment=False, **options)
+        valid = (S2PatchDataset(mode="val", augment=False, **options)
+                 if (Path(root) / "val").is_dir() else None)
+        _check_asia_splits(root, train, valid)
     elif name == "landsat":
-        train, valid = Landsat(root, mode="train"), Landsat(root, mode="test")
+        train = Landsat(root, mode="train")
+        valid = Landsat(root, mode="val") if (Path(root) / "val").is_dir() else None
     else:
         raise ValueError(f"Unknown dataset: {name}")
 
-    if not len(train) or not len(valid):
-        raise ValueError("Both the training and validation splits must contain samples.")
+    if not len(train) or (valid is not None and not len(valid)):
+        raise ValueError("Training and any provided validation split must contain samples.")
     workers = config.get("num_workers", 0)
     options = dict(batch_size=config["batch_size"], num_workers=workers,
                    pin_memory=torch.device(config["device"]).type == "cuda")
     return (
         DataLoader(train, shuffle=True, persistent_workers=workers > 0, **options),
-        DataLoader(valid, shuffle=False, **options),
+        DataLoader(valid, shuffle=False, **options) if valid is not None else None,
     )
 
 

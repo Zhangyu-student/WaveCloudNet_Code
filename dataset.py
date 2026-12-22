@@ -563,6 +563,8 @@ class Landsat(data.Dataset):
 class Sen2_MTC_New_Multi(data.Dataset):
     """Load three cloudy observations and the corresponding RGB target."""
 
+    DEFAULT_SPLIT_DIR = Path(__file__).resolve().parent / "splits" / "sen2_mtc_new"
+
     @staticmethod
     def read_tiles(split_dir, mode):
         path = Path(split_dir) / f"{mode}.txt"
@@ -579,7 +581,7 @@ class Sen2_MTC_New_Multi(data.Dataset):
 
         if mode not in ("train", "val", "test"):
             raise ValueError(f"Unknown split: {mode}")
-        self.tile_list = self.read_tiles(split_dir or data_root, mode)
+        self.tile_list = self.read_tiles(split_dir or self.DEFAULT_SPLIT_DIR, mode)
         for tile in self.tile_list:
             folder = Path(data_root) / "Sen2_MTC" / tile
             if not (folder / "cloudless").is_dir():

@@ -350,7 +350,7 @@ if __name__ == "__main__":
     torch.backends.cudnn.deterministic = True
     parser = argparse.ArgumentParser(description="Run RGB inference and evaluate paired samples.")
     parser.add_argument("--data-root", required=True)
-    parser.add_argument("--split-dir", help="Directory containing test.txt (defaults to the dataset root)")
+    parser.add_argument("--split-dir", help="Directory containing test.txt (default: bundled paper split)")
     parser.add_argument("--checkpoint", dest="model_path", required=True)
     parser.add_argument("--output", dest="save_dir", required=True)
     parser.add_argument("--batch-size", type=int, default=1)

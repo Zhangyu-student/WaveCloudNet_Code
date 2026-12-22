@@ -25,24 +25,24 @@ data/asia/<split>/<region>/<roi>/S2/patch_<id>/
 | Sen2_MTC_New | 2,380 | 350 | 687 | Use the [34 / 5 / 10 disjoint tile lists](splits/sen2_mtc_new). |
 | Sen2_AsiaWest | 1,456 | — | 262 | Use the prepared `train/` and `test/` patch directories. |
 
-The [Old](splits/sen2_mtc_old_test_ids.txt) and [New](splits/sen2_mtc_new_test_ids.txt) test IDs match the archived evaluation predictions. The New tile lists were recovered from the experiment files by matching the 687 test IDs. Some dataset copies contain a different 700-image test split. Keep all three tile lists together when training and evaluating. If `--split-dir` is omitted, the New loader reads lists from the dataset root.
+The [Old](splits/sen2_mtc_old_test_ids.txt) and [New](splits/sen2_mtc_new_test_ids.txt) test IDs match the archived evaluation predictions. The New tile lists were recovered from the experiment files by matching the 687 test IDs. Some dataset copies contain a different 700-image test split. Training and paired evaluation now default to the bundled New tile lists. To use a custom split, pass the same `--split-dir` to both commands. Keep all three lists together.
 
 ## Prediction without reference images
 
 ```bash
-python -m inference.predict --dataset old_multi --checkpoint checkpoints/WaveDH_final_Sen2_old_retrain.pth --data-root data/old/multipleImage --ids splits/sen2_mtc_old_test_ids.txt --output results/old_test
+python -m inference.predict --dataset old_multi --checkpoint checkpoints/WaveDH_final_Sen2_old.pth --data-root data/old/multipleImage --ids splits/sen2_mtc_old_test_ids.txt --output results/old_test
 python -m inference.predict --dataset new_multi --checkpoint checkpoints/WaveDH_final_Sen2_new.pth --data-root data/new --ids splits/sen2_mtc_new_test_ids.txt --output results/new_test
 python -m inference.predict --dataset s2asiawest --checkpoint checkpoints/WaveDH_final_S2awest.pth --data-root data/asia --output results/asia_test
 ```
 
-The RGB commands save one PNG per ID. AsiaWest saves `prediction.tif` in each relative patch directory. Outputs contain pixel values without georeferencing. Choose a fresh output directory for each run.
+The RGB commands save one PNG per ID. For RGB batch prediction, omitting `--ids` uses the bundled test IDs. Supply your own ID file for a custom split. AsiaWest saves `prediction.tif` in each relative patch directory. Outputs contain pixel values without georeferencing. Choose a fresh output directory for each run.
 
 ## Paired evaluation
 
 For RGB, the following commands run the model, save predicted and reference PNGs, and calculate PSNR, SSIM, SAM, LPIPS (AlexNet) and Clean-FID. Metric libraries may download pretrained feature extractors on first use. Results are written to `metrics/metrics_summary.txt` and `metrics/detailed_metrics.csv` under the output directory. Add `--visualize-attention` to save attention previews.
 
 ```bash
-python -m inference.test_png_old --data-root data/old/multipleImage --checkpoint checkpoints/WaveDH_final_Sen2_old_retrain.pth --output results/old_eval
+python -m inference.test_png_old --data-root data/old/multipleImage --checkpoint checkpoints/WaveDH_final_Sen2_old.pth --output results/old_eval
 python -m inference.test_png --data-root data/new --split-dir splits/sen2_mtc_new --checkpoint checkpoints/WaveDH_final_Sen2_new.pth --output results/new_eval
 ```
 
@@ -80,6 +80,14 @@ python train.py --dataset s2asiawest --data-root data/asia --save-dir checkpoint
 
 The defaults are 300 epochs, batch size 8, AdamW with an initial learning rate of 0.0001 and cosine annealing. Use `--batch-size`, `--epochs`, `--num-workers` and `--device` to adjust the run. The spectral loss coefficient is 5 for New and 1 for Old and AsiaWest. The gradient and SSIM loss coefficients are both 1.
 
-Each run saves epoch checkpoints, `best.pth` selected by monitoring MSE, a CSV log and TensorBoard events. Use a separate `--save-dir` for each run. The optional `--pretrained` flag initializes model weights only. It starts a fresh optimizer and scheduler.
+Each run saves epoch checkpoints, a CSV log and TensorBoard events. Use a separate `--save-dir` for each run. The optional `--pretrained` flag initializes model weights only. It starts a fresh optimizer and scheduler.
 
-AsiaWest training monitors `val/` if present. With the two-split layout it monitors `test/`, as in the original training setup. For an independent held-out evaluation, partition validation patches from the training data and supply `val/` before model selection.
+### Validation and checkpoint selection
+
+In the current training code, only improvements in validation MSE produce `best.pth`. Old uses the middle 313 samples of the seeded split and New uses the five validation tiles. The training code checks split identifiers for overlap without using test pixels for validation, visualization or model selection.
+
+AsiaWest uses `val/` when provided. With only `train/` and `test/`, all training patches remain in training. The run saves epoch checkpoints and skips validation, validation previews and `best.pth` selection. To select a checkpoint by validation MSE, reserve separate regions from the training pool in `val/` before training. Otherwise choose the epoch budget in advance.
+
+The original v1.0.0 training code used `test/` for AsiaWest monitoring if `val/` was absent. The change applies to new runs and leaves the published checkpoints and reported metrics unchanged. Use the current main branch for training.
+
+Run the split and checkpoint regression tests with `python -m unittest discover -s tests -v`.

@@ -48,7 +48,7 @@ def save_model(model, epoch, config, results, best_mse):
     torch.save(model.state_dict(), ckpt_path)
 
     # 更新最佳模型
-    if results['val_mse'] < best_mse:
+    if 'val_mse' in results and results['val_mse'] < best_mse:
         best_mse = results['val_mse']
         best_path = os.path.join(config['save_dir'], 'best.pth')
         torch.save(model.state_dict(), best_path)
@@ -71,7 +71,7 @@ def log_results(writer_csv, epoch, train_loss, results, loss_components):
     writer_csv.writerow(log_data)
 
 
-def visualize_results(model, test_loader, config, epoch, writer):
+def visualize_results(model, val_loader, config, epoch, writer):
     model.eval()
 
     # AsiaWest's selected bands start with B2, B3, B4 (blue, green, red).
@@ -80,11 +80,11 @@ def visualize_results(model, test_loader, config, epoch, writer):
     with torch.no_grad():
         # 创建临时加载器实现随机采样
         temp_loader = DataLoader(
-            test_loader.dataset,  # 使用相同数据集
+            val_loader.dataset,  # 使用相同数据集
             batch_size=config['batch_size'],  # 保持原批次大小
             shuffle=True,  # 关键：启用随机打乱
             num_workers=0,  # 避免多进程问题
-            collate_fn=test_loader.collate_fn if hasattr(test_loader,
+            collate_fn=val_loader.collate_fn if hasattr(val_loader,
                                                          'collate_fn') else torch.utils.data.dataloader.default_collate
             # 保持数据整理方式
         )
@@ -94,30 +94,30 @@ def visualize_results(model, test_loader, config, epoch, writer):
         except StopIteration:
             return  # 空数据集时安全退出
 
-        test_input = sample_batch["cond_image"].to(config['device'])
-        test_target = sample_batch["gt_image"].to(config['device'])
+        val_input = sample_batch["cond_image"].to(config['device'])
+        val_target = sample_batch["gt_image"].to(config['device'])
 
         # 确保输入cond_image的通道数与模型输入匹配，这里假设模型输入是 (B, T, C, H, W)
-        # model(test_input) 假设能正确处理 (B, 3, C, H, W)
-        test_output, att_layer1, att_layer2 = model(test_input)
+        # model(val_input) 假设能正确处理 (B, 3, C, H, W)
+        val_output, att_layer1, att_layer2 = model(val_input)
 
         # 随机选择批次中的一个样本
-        random_idx = torch.randint(0, test_input.size(0), (1,)).item()
+        random_idx = torch.randint(0, val_input.size(0), (1,)).item()
 
         # --- 2. 核心修改：通道选择和时相选择 ---
 
         # 1. 目标 (GT) 图像：只取前 K 个通道进行可视化
         # 注意：GT图像形状是 (C, H, W)
-        target_vis = test_target[random_idx].cpu()[channel_indices, :, :]
+        target_vis = val_target[random_idx].cpu()[channel_indices, :, :]
 
         # 2. 输出 (Output) 图像：只取前 K 个通道进行可视化
         # 注意：Output图像形状是 (C, H, W)
-        output_vis = test_output[random_idx].cpu()[channel_indices, :, :]
+        output_vis = val_output[random_idx].cpu()[channel_indices, :, :]
 
         # 3. 输入 (Input) 图像：选择第一个时相 (T1) 的前 K 个通道进行可视化
         # 注意：Input图像形状是 (T, C, H, W)
         # 这里选择第一个时相 [0] 进行可视化，并只取前 K 个通道
-        input_vis = test_input[random_idx].cpu()[:, channel_indices, :, :]
+        input_vis = val_input[random_idx].cpu()[:, channel_indices, :, :]
 
         # ----------------------------------------
 

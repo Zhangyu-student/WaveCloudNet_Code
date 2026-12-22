@@ -69,14 +69,10 @@ def iter_samples(dataset, root, ids=None):
             yield folder.relative_to(test) / "prediction.tif", frames
         return
 
-    if ids is not None:
-        names = ids.read_text(encoding="utf-8-sig").split()
-    elif dataset == "old_multi":
-        names = [p.stem[:-2] for p in sorted((root / "cloudy").glob("*_0.jpg"))]
-    else:
-        tiles = (root / "test.txt").read_text(encoding="utf-8-sig").split()
-        names = [p.stem[:-2] for tile in tiles
-                 for p in sorted((root / "Sen2_MTC" / tile / "cloud").glob("*_0.tif"))]
+    if ids is None:
+        split = "old" if dataset == "old_multi" else "new"
+        ids = Path(__file__).resolve().parents[1] / "splits" / f"sen2_mtc_{split}_test_ids.txt"
+    names = ids.read_text(encoding="utf-8-sig").split()
 
     if len(names) != len(set(names)):
         raise ValueError("Sample IDs must be unique")
@@ -111,7 +107,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--inputs", type=Path, nargs=3, metavar=("T0", "T1", "T2"))
     source.add_argument("--data-root", type=Path)
-    parser.add_argument("--ids", type=Path, help="RGB sample stems, one per line")
+    parser.add_argument("--ids", type=Path, help="RGB sample stems, one per line (default: bundled test IDs)")
     parser.add_argument("--output", type=Path, required=True, help="Output directory")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()

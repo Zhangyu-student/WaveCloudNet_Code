@@ -22,7 +22,7 @@ def parse_config():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=("old_multi", "new_multi", "s2asiawest"), required=True)
     parser.add_argument("--data-root", type=Path, required=True, help="Dataset root directory")
-    parser.add_argument("--split-dir", type=Path, help="New tile lists (default: --data-root)")
+    parser.add_argument("--split-dir", type=Path, help="New tile lists (default: bundled paper split)")
     parser.add_argument("--save-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -76,6 +76,8 @@ def validate_model(model, loader, loss_fn, config):
         target = batch["gt_image"].to(device)
         output, _, _ = model(batch["cond_image"].to(device))
         loss, parts = loss_fn(output, target)
+        if not torch.isfinite(loss) or not torch.isfinite(output).all():
+            raise FloatingPointError("Non-finite output or loss during validation")
         parts.update(loss=loss.item(), mse=F.mse_loss(output, target).item(),
                      mae=F.l1_loss(output, target).item())
         for name, value in parts.items():
@@ -123,6 +125,13 @@ def main():
     torch.backends.cudnn.benchmark = False
 
     train, valid = create_dataloaders(config)
+    if valid is None:
+        print(f"Training on {len(train.dataset)} samples. No val/ directory. "
+              "Skipping validation and best.pth selection. Saving each epoch.")
+        if (config["save_dir"] / "best.pth").exists():
+            print("An existing best.pth belongs to an earlier run and will be left unchanged.")
+    else:
+        print(f"Training on {len(train.dataset)} samples, validating on {len(valid.dataset)}.")
     model = create_model(config)
     optimizer = create_optimizer(model, config)
     scheduler = create_scheduler(optimizer, config)
@@ -137,7 +146,8 @@ def main():
             writer.add_scalar("Learning Rate", scheduler.get_last_lr()[0], epoch)
             stats = train_epoch(model, train, loss_fn, optimizer, config["device"], writer, epoch)
             scheduler.step()
-            stats.update(validate_model(model, valid, loss_fn, config))
+            if valid is not None:
+                stats.update(validate_model(model, valid, loss_fn, config))
             best_mse = save_model(model, epoch, config, stats, best_mse)
             if epoch == 1:
                 table = csv.DictWriter(log, fieldnames=["epoch", *stats])
@@ -146,9 +156,12 @@ def main():
             log.flush()
             for key, value in stats.items():
                 writer.add_scalar(f"Epoch/{key}", value, epoch)
-            print(f"Epoch {epoch}: train loss {stats['train_loss']:.4f}, "
-                  f"validation PSNR {stats['val_psnr']:.2f} dB, SSIM {stats['val_ssim']:.4f}")
-            visualize_results(model, valid, config, epoch, writer)
+            message = f"Epoch {epoch}: train loss {stats['train_loss']:.4f}"
+            if valid is not None:
+                message += (f", validation PSNR {stats['val_psnr']:.2f} dB, "
+                            f"SSIM {stats['val_ssim']:.4f}")
+                visualize_results(model, valid, config, epoch, writer)
+            print(message)
 
 
 if __name__ == "__main__":
