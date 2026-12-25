@@ -7,6 +7,7 @@ from PIL import Image
 import tifffile
 import torch
 
+from inference.image_io import write_multiband_tiff
 from models.WaveCloudNet import WaveDH
 
 
@@ -89,9 +90,14 @@ def iter_samples(dataset, root, ids=None):
 
 @torch.inference_mode()
 def predict(model, frames, dataset, device):
-    inputs = torch.stack([read_frame(path, dataset) for path in frames])
-    if inputs.shape[-2:] != (256, 256):
-        raise ValueError(f"Expected aligned 256 x 256 patches, got {inputs.shape[-2:]}")
+    observations = [read_frame(path, dataset) for path in frames]
+    sizes = [tuple(frame.shape[-2:]) for frame in observations]
+    if len(sizes) != 3 or len(set(sizes)) != 1:
+        raise ValueError(f"Expected three aligned observations of the same size, got {sizes}")
+    h, w = sizes[0]
+    if h < 64 or w < 64 or h % 8 or w % 8:
+        raise ValueError(f"Expected height and width >= 64 and divisible by 8, got {(h, w)}")
+    inputs = torch.stack(observations)
     if not torch.isfinite(inputs).all():
         raise ValueError("Input contains NaN or Inf")
     out = model(inputs.unsqueeze(0).to(device))[0][0]
@@ -105,10 +111,12 @@ def main():
     parser.add_argument("--dataset", required=True, choices=CHANNELS)
     parser.add_argument("--checkpoint", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--inputs", type=Path, nargs=3, metavar=("T0", "T1", "T2"))
+    source.add_argument("--inputs", type=Path, nargs=3, metavar=("T0", "T1", "T2"),
+                        help="Aligned observations with height and width >= 64 and divisible by 8")
     source.add_argument("--data-root", type=Path)
     parser.add_argument("--ids", type=Path, help="RGB sample stems, one per line (default: bundled test IDs)")
     parser.add_argument("--output", type=Path, required=True, help="Output directory")
+    parser.add_argument("--overwrite", action="store_true", help="Replace existing prediction files")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
     if args.ids and (args.inputs or args.dataset == "s2asiawest"):
@@ -122,13 +130,17 @@ def main():
     count = 0
     for name, frames in samples:
         dest = args.output / name
+        if dest.is_symlink():
+            raise ValueError(f"Refusing to write through a symbolic link: {dest}")
         if dest.exists():
-            raise FileExistsError(f"Refusing to overwrite {dest}. Choose a new output directory.")
+            if not args.overwrite:
+                raise FileExistsError(f"{dest} exists. Choose a new output directory or pass --overwrite.")
+            if any(dest.samefile(source_path) for source_path in frames):
+                raise ValueError(f"Refusing to overwrite an input: {dest}")
         image = predict(model, frames, args.dataset, args.device)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if asia:
-            tifffile.imwrite(dest, image, photometric="minisblack", planarconfig="contig",
-                             metadata={"axes": "YXS"})
+            write_multiband_tiff(dest, image)
         else:
             Image.fromarray(image).save(dest)
         count += 1

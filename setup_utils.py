@@ -61,6 +61,7 @@ def create_dataloaders(config):
                  if (Path(root) / "val").is_dir() else None)
         _check_asia_splits(root, train, valid)
     elif name == "landsat":
+        # Experimental Python API only. No Landsat checkpoint or CLI preset is provided.
         train = Landsat(root, mode="train")
         valid = Landsat(root, mode="val") if (Path(root) / "val").is_dir() else None
     else:

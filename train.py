@@ -85,9 +85,12 @@ def validate_model(model, loader, loss_fn, config):
         for pred, ref in zip(output.cpu(), target.cpu()):
             scores.append(image_metrics(pred, ref, config["dataset_type"]))
 
+    if not scores:
+        raise ValueError("Validation requires at least one sample.")
     results = {f"val_{key}": value / len(scores) for key, value in totals.items()}
-    psnr, ssim, sam = np.mean(scores, axis=0)
-    results.update(val_psnr=psnr, val_ssim=ssim, val_sam=sam)
+    # A black image can have undefined SAM but still contribute PSNR and SSIM.
+    for name, column in zip(("val_psnr", "val_ssim", "val_sam"), np.asarray(scores).T):
+        results[name] = np.nan if np.isnan(column).all() else np.nanmean(column)
     return results
 
 

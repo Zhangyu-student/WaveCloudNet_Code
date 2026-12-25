@@ -1,72 +1,16 @@
-import torch.utils.data as data
-from torchvision import transforms
-from PIL import Image
-import os
-import torch
-import random
-import numpy as np
-import tifffile as tiff
-from torchvision.datasets import VisionDataset
 import glob
-from typing import Any, Callable, List, Optional, Tuple
-import cv2
-from base_dataset import get_params, get_transform
-
-IMG_EXTENSIONS = [
-    '.jpg', '.JPG', '.jpeg', '.JPEG',
-    '.png', '.PNG', '.ppm', '.PPM', '.bmp', '.BMP',
-]
-
-
-def is_image_file(filename):
-    return any(filename.endswith(extension) for extension in IMG_EXTENSIONS)
-
-
-def make_dataset(dir):
-    if os.path.isfile(dir):
-        images = [i for i in np.genfromtxt(
-            dir, dtype=np.str, encoding='utf-8')]
-    else:
-        images = []
-        assert os.path.isdir(dir), '%s is not a valid directory' % dir
-        for root, _, fnames in sorted(os.walk(dir)):
-            for fname in sorted(fnames):
-                if is_image_file(fname):
-                    path = os.path.join(root, fname)
-                    images.append(path)
-
-    return images
-
-
-def pil_loader(path):
-    return Image.open(path).convert('RGB')
-
-
 import os
-import glob
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
-import torch
 import tifffile as tiff
+import torch
+from PIL import Image
 from torch.utils.data import Dataset
+from torchvision.datasets import VisionDataset
 
-try:
-    import cv2
-
-    _HAS_CV2 = True
-except Exception:
-    _HAS_CV2 = False
-    cv2 = None
-
-try:
-    from PIL import Image
-
-    _HAS_PIL = True
-except Exception:
-    _HAS_PIL = False
-    Image = None
+from base_dataset import get_params, get_transform
 
 
 class S2PatchDataset(Dataset):
@@ -167,7 +111,7 @@ class S2PatchDataset(Dataset):
         if len(self.samples) == 0:
             raise RuntimeError(f"No valid samples found under: {root}")
 
-        # 训练增强参数（保证同一序列一致）
+        # Match the original training runs: one fixed transform per sequence across epochs.
         if self.augment:
             n = len(self.samples)
             self.rot_k = self.rng.randint(0, 4, n)  # 0/1/2/3 => 0/90/180/270
@@ -200,7 +144,7 @@ class S2PatchDataset(Dataset):
 
     def _augment_chw(self, img: np.ndarray, idx: int) -> np.ndarray:
         if not self.augment:
-            return img
+            return np.ascontiguousarray(img)
         # img: [C,H,W]
         fk = int(self.flip_k[idx])
         rk = int(self.rot_k[idx])
@@ -212,8 +156,9 @@ class S2PatchDataset(Dataset):
             img = img[:, ::-1, :]
 
         if rk != 0:
-            img = np.rot90(img, k=rk, axes=(1, 2)).copy()
-        return img
+            img = np.rot90(img, k=rk, axes=(1, 2))
+        # Flips and rotations may produce negative strides unsupported by torch.from_numpy.
+        return img.copy()
 
     def _select_bands(self, img_chw: np.ndarray) -> np.ndarray:
         """
@@ -271,6 +216,8 @@ class S2PatchDataset(Dataset):
 
 
 class S2PatchRGBDataset(Dataset):
+    """Experimental PNG loader. The AsiaWest benchmark uses S2PatchDataset."""
+
     def __init__(
             self,
             data_root: str,
@@ -368,15 +315,16 @@ class S2PatchRGBDataset(Dataset):
         return img.copy()
 
     def _read_png_rgb01(self, path: str) -> np.ndarray:
-        if _HAS_CV2:
+        try:
+            import cv2
+        except ImportError:
+            with Image.open(path) as source:
+                im = np.asarray(source.convert("RGB"), dtype=np.float32) / 255.0
+        else:
             im = cv2.imread(path, cv2.IMREAD_COLOR)
             if im is None:
                 raise FileNotFoundError(f"png not found/unreadable: {path}")
             im = cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0  # HWC
-        else:
-            if not _HAS_PIL:
-                raise RuntimeError("Need cv2 or PIL to read PNG.")
-            im = np.array(Image.open(path).convert("RGB")).astype(np.float32) / 255.0  # HWC
 
         im = np.transpose(im, (2, 0, 1))  # CHW: [3,H,W]
         return im
@@ -404,9 +352,9 @@ class S2PatchRGBDataset(Dataset):
         }
 
 
-class Landsat(data.Dataset):
+class Landsat(Dataset):
     """
-    适用于最终划分好的多时相数据集的 PyTorch Dataset 类。
+    实验性 Landsat 多时相数据接口，未用于论文基准。
 
     结构：FINAL_DATASET_ROOT/mode/clear/file.tif & FINAL_DATASET_ROOT/mode/cloudy/file.tif
     """
@@ -534,7 +482,7 @@ class Landsat(data.Dataset):
             rot_param = self.augment_rotation_param[seq_index]
 
             if not flip_param == 0:
-                # 1: 左右翻转 (dim 2), 2: 上下翻转 (dim 1)
+                # CHW: 1 沿 H 轴上下翻转，2 沿 W 轴左右翻转。
                 img = np.flip(img, flip_param)
             if not rot_param == 0:
                 # 旋转 (dim 1, 2)
@@ -560,7 +508,7 @@ class Landsat(data.Dataset):
         return image
 
 
-class Sen2_MTC_New_Multi(data.Dataset):
+class Sen2_MTC_New_Multi(Dataset):
     """Load three cloudy observations and the corresponding RGB target."""
 
     DEFAULT_SPLIT_DIR = Path(__file__).resolve().parent / "splits" / "sen2_mtc_new"
@@ -591,6 +539,7 @@ class Sen2_MTC_New_Multi(data.Dataset):
                 self.filepair.append(inputs + [str(target)])
                 self.image_name.append(target.stem)
 
+        # Reuse the original per-sequence augmentation across all training epochs.
         self.augment_rotation_param = np.random.randint(0, 4, len(self.filepair))
         self.augment_flip_param = np.random.randint(0, 3, len(self.filepair))
 
@@ -618,6 +567,8 @@ class Sen2_MTC_New_Multi(data.Dataset):
 
 
 class MultipleDataset(VisionDataset):
+    """Old benchmark loader. Its original transform only converts and normalizes RGB."""
+
     SUBFOLDERS = ("cloudy", "clear")
 
     def __init__(
@@ -661,7 +612,7 @@ class MultipleDataset(VisionDataset):
             if [Path(path).stem for path in paths] != [f"{name}_{frame}" for name in ids]:
                 raise ValueError(f"Mismatched clear and cloudy frame {frame} filenames in {root}")
 
-    def __getitem__(self, index: int) -> Tuple[Any, Any]:
+    def __getitem__(self, index: int) -> Dict[str, Any]:
         cloudy_0_rgb = Image.open(
             self.cloudy_0_rgb_paths[index]).convert('RGB')
         cloudy_1_rgb = Image.open(
@@ -710,7 +661,7 @@ class MultipleDataset(VisionDataset):
         ret['gt_image'] = clear
         ret['cond_image'] = torch.cat([cloudy_0.unsqueeze(0), cloudy_1.unsqueeze(0),
                                        cloudy_2.unsqueeze(0)], dim=0)
-        ret['path'] = self.clear_paths[index].replace("jpg", 'png')
+        ret['path'] = str(Path(self.clear_paths[index]).with_suffix(".png"))
 
         return ret
 

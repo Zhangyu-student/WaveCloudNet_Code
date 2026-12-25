@@ -4,7 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from .BSRN_arch import BSConvU, ESDB
 from .torch_wavelets import DWT_2D, IDWT_2D
-from ptflops import get_model_complexity_info
 
 
 class CloudRobustNonLocal(nn.Module):
@@ -91,7 +90,7 @@ class CloudRobustNonLocal(nn.Module):
         return self.fuse(x + y_map), cloud_mask
 
 
-class WaveDownampler(nn.Module):
+class WaveDownsampler(nn.Module):
     """小波下采样模块：使用Haar小波分解，处理高低频信息"""
 
     def __init__(self, in_channels):
@@ -194,6 +193,7 @@ class FrequencyAwareCloudAttention(nn.Module):
             nn.Sigmoid()
         )
 
+        # WaveDH consumes only the mask. Keep the residual branch for v1.0.0 state dicts.
         self.res_conv = nn.Conv2d(in_channels, in_channels, 1)
 
     def forward(self, hi_feature, color_feature):
@@ -399,14 +399,14 @@ class PerTimeEncoder(nn.Module):
 
         self.down2 = nn.Sequential(
             WaveBottleNeck(in_ch=ngf),
-            WaveDownampler(ngf)
+            WaveDownsampler(ngf)
         )
         self.fourier2 = FourierConv(ngf * 2)
 
         self.down3 = nn.Sequential(
             WaveBottleNeck(in_ch=ngf * 2),
             WaveBottleNeck(in_ch=ngf * 2),
-            WaveDownampler(ngf * 2)
+            WaveDownsampler(ngf * 2)
         )
         self.fourier3 = FourierConv(ngf * 4)
 
@@ -524,7 +524,7 @@ class WaveDH(nn.Module):
         self.non_local_pyramid = nn.ModuleList([
             CloudRobustNonLocal(ngf * 4, region_size=16),  # H/4
             CloudRobustNonLocal(ngf * 2, region_size=8),   # H/2
-            CloudRobustNonLocal(ngf, region_size=4)        # H（当前未使用，保留）
+            CloudRobustNonLocal(ngf, region_size=4)        # Retain unused level for v1.0.0 state dicts.
         ])
 
         self.up1 = WaveUpsampler(pix_ch=ngf * 2)
@@ -558,6 +558,7 @@ class WaveDH(nn.Module):
 
         for t in range(T):
             time_slice = input[:, t]  # [B, C, H, W]
+            # AsiaWest checkpoints use B2, B3, B4 (BGR) in the first three channels.
             rgb = time_slice[:, :3]
 
             # RGB 使用 H/2（一次降采样）
@@ -660,6 +661,8 @@ def main():
     # 计算模型复杂度（ptflops 对 5D 输入可能不兼容，失败会被捕获）
     print("\n模型复杂度分析:")
     try:
+        from ptflops import get_model_complexity_info
+
         macs, params = get_model_complexity_info(
             model,
             input_shape,

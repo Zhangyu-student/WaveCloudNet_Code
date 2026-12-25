@@ -67,7 +67,7 @@ class MultiLoss(nn.Module):
         return (image + 1.0) * 0.5 if self.signed_rgb else image
 
     def spectral_loss(self, output, target):
-        """光谱一致性损失"""
+        """Keep the training domain used by the paper, including signed Old/New RGB."""
         # 确保不会出现除以零的情况
         dot_product = torch.sum(output * target, dim=1)
         norm_output = torch.norm(output, dim=1, keepdim=False)
@@ -89,12 +89,12 @@ class MultiLoss(nn.Module):
 
     def _image_gradients(self, img):
         """计算图像的水平和垂直梯度"""
-        # 添加填充以保持原始尺寸
-        pad_x = (0, 0, 1, 0)  # (左, 右, 上, 下)
-        pad_y = (0, 1, 0, 0)
+        # Keep separate padding operations to preserve the original backward pass.
+        pad_x = (0, 1, 0, 0)  # right
+        pad_y = (0, 0, 1, 0)  # top
 
-        dx = F.pad(img, pad_y, mode='replicate')[:, :, :, 1:] - F.pad(img, pad_y, mode='replicate')[:, :, :, :-1]
-        dy = F.pad(img, pad_x, mode='replicate')[:, :, 1:, :] - F.pad(img, pad_x, mode='replicate')[:, :, :-1, :]
+        dx = F.pad(img, pad_x, mode='replicate')[:, :, :, 1:] - F.pad(img, pad_x, mode='replicate')[:, :, :, :-1]
+        dy = F.pad(img, pad_y, mode='replicate')[:, :, 1:, :] - F.pad(img, pad_y, mode='replicate')[:, :, :-1, :]
 
         return dx, dy
 
@@ -141,7 +141,7 @@ def main():
     print(f"使用设备: {device}")
 
     # 创建损失函数实例
-    loss_fn = MultiLoss(device, alpha=0.3, gamma=0.05, delta=0.05)
+    loss_fn = MultiLoss(device, alpha=0.3, gamma=0.05, delta=0.05, signed_rgb=False)
     print("损失函数实例创建成功")
 
     # 模拟输入数据
@@ -181,9 +181,9 @@ def main():
 
     print(f"总损失 (相同输入输出): {same_loss.item():.6f}")
     print(f"L1损失 (相同输入输出): {same_loss_dict['l1_loss']:.6f} (应为0)")
-    print(f"光谱损失 (相同输入输出): {same_loss_dict['spec_loss']:.6f} (应为0)")
+    print(f"光谱损失 (相同输入输出): {same_loss_dict['spec_loss']:.6f} (因数值保护而略大于0)")
     print(f"梯度损失 (相同输入输出): {same_loss_dict['grad_loss']:.6f} (应为0)")
-    print(f"SSIM损失 (相同输入输出): {same_loss_dict['ssim_loss']:.6f} (应为0)")
+    print(f"SSIM损失 (相同输入输出): {same_loss_dict['ssim_loss']:.6f} (应接近0)")
 
     # 测试完全不同的输入
     print("\n测试特殊情况 - 完全不同的输入输出:")
@@ -192,7 +192,7 @@ def main():
     random_loss, random_loss_dict = loss_fn(output, random_target)
 
     print(f"总损失 (完全不同的输入输出): {random_loss.item():.6f} (应较大)")
-    print(f"L1损失 (完全不同的输入输出): {random_loss_dict['l1_loss']:.6f} (应约为0.5)")
+    print(f"L1损失 (完全不同的输入输出): {random_loss_dict['l1_loss']:.6f} (应约为1/3)")
     print(f"光谱损失 (完全不同的输入输出): {random_loss_dict['spec_loss']:.6f} (应较大)")
     print(f"梯度损失 (完全不同的输入输出): {random_loss_dict['grad_loss']:.6f} (应较大)")
     print(f"SSIM损失 (完全不同的输入输出): {random_loss_dict['ssim_loss']:.6f} (应接近1)")
@@ -209,7 +209,8 @@ def main():
     zero_target = torch.zeros_like(zero_output)
     zero_loss, zero_loss_dict = loss_fn(zero_output, zero_target)
 
-    print(f"零输入的总损失: {zero_loss.item():.6f} (应为0)")
+    print(f"零输入的光谱损失: {zero_loss_dict['spec_loss']:.6f} (应为π/2)")
+    print(f"零输入的总损失: {zero_loss.item():.6f} (包含光谱和SSIM损失)")
 
     # 测试梯度计算
     print("\n测试梯度计算:")

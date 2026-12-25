@@ -17,6 +17,7 @@ import tifffile as tiff
 import matplotlib.pyplot as plt
 
 from dataset import S2PatchDataset
+from inference.image_io import write_multiband_tiff
 from setup_utils import create_model, S2_ASIAWEST_BANDS
 
 SCALE = 10000.0
@@ -109,14 +110,7 @@ def save_tif_hwc(
     # --- write as HWC with OME metadata (multi-channel single image) ---
     hwc = np.transpose(x, (1, 2, 0))              # [H,W,C] => [256,256,10]
 
-    tiff.imwrite(
-        str(save_path),
-        hwc,
-        ome=True,                                 # ✅ 关键：OME-TIFF
-        metadata={"axes": "YXS"},                 # ✅ 关键：Y,X,Samples
-        photometric="minisblack",
-        planarconfig="contig",                    # ✅ 通道按像素交错存储
-    )
+    write_multiband_tiff(save_path, hwc)
 
     # --- verify ---
     if verify_readback:
@@ -131,7 +125,7 @@ def save_tif_hwc(
 
 def rgb_visualize_from_any(
     arr: np.ndarray,
-    rgb_idx: Tuple[int, int, int] = (3, 2, 1),
+    rgb_idx: Tuple[int, int, int] = RGB_IDX,
     clip_percent: Tuple[float, float] = (2.0, 98.0),
 ) -> np.ndarray:
     """
@@ -251,7 +245,6 @@ def _get_temporal_att(att_pack: Any, t_index: int, size_hw: Tuple[int, int]) -> 
     if t is None:
         return None
     t = t.detach().float().cpu()
-    print(t.shape)
     # [B,3,1,H,W]
     if t.ndim == 5 and t.shape[1] == 3:
         a2d = _att_to_2d(t[0, t_index, 0])
@@ -448,9 +441,9 @@ def main():
 
             png_path = make_unique_path(Path(args.output) / f"{base}.png")
 
-            # 如果注意力是 batch 级别 tensor，这里取对应样本 i
-            att1_i = att1[i] if torch.is_tensor(att1) and att1.ndim >= 1 else att1
-            att2_i = att2[i] if torch.is_tensor(att2) and att2.ndim >= 1 else att2
+            # WaveDH returns one batched tensor per temporal or fused map.
+            att1_i = [a[i] for a in att1] if isinstance(att1, (list, tuple)) else att1[i]
+            att2_i = [a[i] for a in att2] if isinstance(att2, (list, tuple)) else att2[i]
 
             save_compare_png_with_att(
                 png_path,

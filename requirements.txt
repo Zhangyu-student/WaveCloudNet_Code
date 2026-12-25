@@ -5,7 +5,6 @@ torchvision
 # Numeric computing and image processing
 numpy
 pillow
-opencv-python
 tifffile
 
 # Training utilities and visualization
@@ -22,6 +21,7 @@ clean-fid
 rasterio
 scipy
 
-# Wavelet transform and model complexity analysis
+# Wavelet transform
 PyWavelets
-ptflops
+
+# Optional extras: ptflops for model profiling, opencv-python for the experimental RGB loader.

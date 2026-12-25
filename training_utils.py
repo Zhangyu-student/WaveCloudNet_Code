@@ -1,6 +1,5 @@
 # training_utils.py
 import os
-import csv
 import time
 import torch
 from torch.utils.tensorboard import SummaryWriter
@@ -16,16 +15,6 @@ def setup_tensorboard(config):
     print(f"TensorBoard日志保存到: {os.path.join(config['log_dir'], f'run_{timestamp}')}")
     return writer
 
-def setup_csv_logging(config):
-    """设置CSV日志记录"""
-    os.makedirs(os.path.dirname(config['log_file']) or '.', exist_ok=True)
-    csv_file = open(config['log_file'], 'w', newline='')
-    fieldnames = ['epoch', 'train_loss', 'val_loss',
-                  'val_mse', 'val_mae', 'val_psnr', 'val_sam',
-                  'l1_loss', 'spec_loss', 'grad_loss', 'ssim_loss']
-    writer_csv = csv.DictWriter(csv_file, fieldnames=fieldnames)
-    writer_csv.writeheader()
-    return csv_file, writer_csv
 
 def create_optimizer(model, config):
     """创建优化器"""
@@ -53,22 +42,6 @@ def save_model(model, epoch, config, results, best_mse):
         best_path = os.path.join(config['save_dir'], 'best.pth')
         torch.save(model.state_dict(), best_path)
     return best_mse
-
-def log_results(writer_csv, epoch, train_loss, results, loss_components):
-    """记录结果到CSV"""
-    log_data = {
-        'epoch': epoch,
-        'train_loss': train_loss,
-        'val_loss': results['val_loss'],
-        'val_mse': results['val_mse'],
-        'val_mae': results['val_mae'],
-        'val_psnr': results['val_psnr'],
-        'val_sam': results['val_sam']
-    }
-    # 添加损失组件
-    for k, v in loss_components.items():
-        log_data[k] = v
-    writer_csv.writerow(log_data)
 
 
 def visualize_results(model, val_loader, config, epoch, writer):
@@ -104,22 +77,10 @@ def visualize_results(model, val_loader, config, epoch, writer):
         # 随机选择批次中的一个样本
         random_idx = torch.randint(0, val_input.size(0), (1,)).item()
 
-        # --- 2. 核心修改：通道选择和时相选择 ---
-
-        # 1. 目标 (GT) 图像：只取前 K 个通道进行可视化
-        # 注意：GT图像形状是 (C, H, W)
+        # Use the same RGB bands for the target, prediction and all three observations.
         target_vis = val_target[random_idx].cpu()[channel_indices, :, :]
-
-        # 2. 输出 (Output) 图像：只取前 K 个通道进行可视化
-        # 注意：Output图像形状是 (C, H, W)
         output_vis = val_output[random_idx].cpu()[channel_indices, :, :]
-
-        # 3. 输入 (Input) 图像：选择第一个时相 (T1) 的前 K 个通道进行可视化
-        # 注意：Input图像形状是 (T, C, H, W)
-        # 这里选择第一个时相 [0] 进行可视化，并只取前 K 个通道
         input_vis = val_input[random_idx].cpu()[:, channel_indices, :, :]
-
-        # ----------------------------------------
 
         visualize_comparison(
             cloudy_input=input_vis,

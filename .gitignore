@@ -69,7 +69,6 @@ temp/
 *.bak
 region_cloudiness*.txt
 assets/epoch_*.png
-visualize2.py
 
 # Large image/data artifacts generated during experiments
 *.npy

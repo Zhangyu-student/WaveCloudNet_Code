@@ -12,7 +12,7 @@ WaveCloudNet reconstructs a cloud-free optical image from **three co-registered 
 
 ![WaveCloudNet combines wavelet features with attention-guided temporal fusion](assets/model_architecture.png)
 
-The encoder decomposes each observation into wavelet subbands. **Frequency-Aware Cloud Attention (FACA)** combines color and high-frequency responses to estimate spatially varying cloud contamination. **Cloud-aware Temporal Fusion (CATF)** uses the complementary reliability weights to aggregate observations at each location. Fourier-domain enhancement and cloud-aware non-local processing refine the fused representation before inverse wavelet reconstruction.
+The encoder processes each observation separately, using Fourier-domain enhancement and wavelet decomposition to extract features at multiple scales. **Frequency-Aware Cloud Attention (FACA)** combines color and high-frequency responses to estimate cloud contamination at each location. **Cloud-aware Temporal Fusion (CATF)** gives more weight to reliable observations across dates. Wavelet bottleneck blocks refine the fused features. Cloud-aware non-local modules operate before and between the inverse wavelet upsampling stages.
 
 ## Results and pretrained models
 
@@ -28,6 +28,8 @@ Old and New use RGB evaluation. AsiaWest reports mean per-band PSNR and SSIM ove
 
 ![Qualitative examples of multi-temporal cloud removal](assets/result_demo.gif)
 
+The first row compares the three inputs, the reconstruction and the reference. In each attention row, T1–T3 correspond to the input dates. The fourth panel (labeled T4 in this animation) shows the combined cloud mask used by the non-local module.
+
 ## Inference
 
 Run commands from the repository root. The tested environment used Python 3.12, PyTorch 2.11 and torchvision 0.26. Install a PyTorch build compatible with your hardware.
@@ -38,9 +40,9 @@ cd WaveCloudNet_Code
 python -m pip install -r requirements.txt
 ```
 
-Download the checkpoint for your input format into `checkpoints/`. The [SHA256SUMS](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/download/v1.0.0/SHA256SUMS) file lists the three checksums. **Old and New have identical tensor shapes but different learned weights and input scaling.** Use the matching file even when both load successfully.
+Download the checkpoint for your input format into `checkpoints/` and verify it against [SHA256SUMS](https://github.com/Zhangyu-student/WaveCloudNet_Code/releases/download/v1.0.0/SHA256SUMS). Old and New share the same architecture but use different weights and input scaling.
 
-For a single scene, replace the three example paths with aligned 256 × 256 patches in temporal order. No reference image or dataset split is needed. Add `--device cpu` to run on the CPU.
+For a single scene, supply three spatially aligned patches of the same size in temporal order. The models were trained on 256 × 256 patches. For inference, **height and width must each be at least 64 pixels and divisible by 8**. Rectangular patches are supported. No reference image or dataset split is needed. Add `--device cpu` to run on the CPU.
 
 ```bash
 python -m inference.predict --dataset old_multi --checkpoint checkpoints/WaveDH_final_Sen2_old.pth --inputs scene_0.jpg scene_1.jpg scene_2.jpg --output results/old
@@ -51,12 +53,12 @@ python -m inference.predict --dataset s2asiawest --checkpoint checkpoints/WaveDH
 | Configuration | One observation | Output |
 | --- | --- | --- |
 | `old_multi` | 8-bit RGB JPEG | `prediction.png`, RGB |
-| `new_multi` | Sentinel-2 TIFF, first three channels in RGB order, DN scale 10,000 | `prediction.png`, contrast-stretched RGB |
+| `new_multi` | 3- or 4-band TIFF (RGB or RGB+NIR), DN scale 10,000 | `prediction.png`, contrast-stretched RGB |
 | `s2asiawest` | 13-band Sentinel-2 TIFF in native band order, DN scale 10,000 | `prediction.tif`, ten bands, unsigned 16-bit |
 
-The implementation retains the original class name [`WaveDH`](models/WaveCloudNet.py). The model maps `[B, 3, C, 256, 256]` to a reconstructed image `[B, C, 256, 256]` and two lists of attention maps. The RGB and multispectral variants have 4,999,580 and 5,012,579 trainable parameters, respectively. Each checkpoint contains 598 parameter tensors and 67 buffers. Loading uses `weights_only=True` and `strict=True`.
+The model class [`WaveDH`](models/WaveCloudNet.py) maps `[B, 3, C, H, W]` to a reconstructed image `[B, C, H, W]` and two lists of attention maps. The RGB and ten-band variants each have about 5 million parameters.
 
-For dataset layouts, batch inference, metric computation and training, see [Reproducing the experiments](REPRODUCE.md). Use the current main branch for [validation and checkpoint selection](REPRODUCE.md#validation-and-checkpoint-selection). AsiaWest runs without a separate validation set save epoch checkpoints and skip automatic selection.
+For dataset layouts, batch inference, evaluation and training, see [Reproducing the experiments](REPRODUCE.md).
 
 ## Citation
 

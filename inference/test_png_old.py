@@ -3,7 +3,6 @@ import torch
 from torch.utils.data import DataLoader
 import numpy as np
 import os
-import math
 import sys
 from pathlib import Path
 from PIL import Image
@@ -15,6 +14,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from setup_utils import old_multi_splits
+from inference.image_io import save_images_for_fid
+from metrics import calculate_sam_rgb
 from models.WaveCloudNet import WaveDH
 from lpips import LPIPS
 from cleanfid import fid
@@ -33,7 +34,7 @@ def process_rgb(image_tensor):
         image_tensor (torch.Tensor): 模型输出张量，形状为[3, H, W]
 
     返回:
-        np.ndarray: uint8类型的RGB图像，形状为[H, W, 3]
+        tuple[np.ndarray, np.ndarray]: uint8 和 float32 两个版本的 RGB 图像，形状均为 [H, W, 3]，值域为 [0, 255]。
     """
     image = image_tensor * 0.5 + 0.5
     image = torch.clamp(image, 0, 1)
@@ -48,59 +49,6 @@ def process_rgb(image_tensor):
     # 处理可能的NaN值
     rgb = np.nan_to_num(rgb, nan=np.nanmean(rgb))
     return rgb.astype(np.uint8), rgb.astype(np.float32)  # 返回uint8和float32两个版本
-
-
-# 计算SAM（光谱角映射器）基于RGB波段
-def calculate_sam_rgb(gt_rgb, pred_rgb):
-    """
-    计算预测RGB图像和真实RGB图像之间的光谱角映射器（SAM）值
-
-    参数:
-        gt_rgb (np.ndarray): 真实RGB图像, 形状为[H, W, 3]
-        pred_rgb (np.ndarray): 预测RGB图像, 形状为[H, W, 3]
-
-    返回:
-        float: 以度为单位的SAM值
-    """
-    # 确保形状正确
-    if gt_rgb.shape[-1] != 3 or pred_rgb.shape[-1] != 3:
-        raise ValueError("Input images must have 3 channels (RGB)")
-
-    # 确保数据类型是浮点型
-    gt_rgb = gt_rgb.astype(np.float32)
-    pred_rgb = pred_rgb.astype(np.float32)
-
-    # 展平为像素光谱向量
-    gt_flat = gt_rgb.reshape(-1, 3)
-    pred_flat = pred_rgb.reshape(-1, 3)
-
-    # 计算点积
-    dot_product = np.sum(gt_flat * pred_flat, axis=1)
-
-    # 计算范数
-    norm_gt = np.linalg.norm(gt_flat, axis=1)
-    norm_pred = np.linalg.norm(pred_flat, axis=1)
-
-    # 避免除以零
-    valid_mask = (norm_gt > 1e-6) & (norm_pred > 1e-6)
-    dot_product = dot_product[valid_mask]
-    norm_gt = norm_gt[valid_mask]
-    norm_pred = norm_pred[valid_mask]
-
-    # 计算余弦相似度
-    cos_theta = dot_product / (norm_gt * norm_pred)
-
-    # 限制在[-1,1]范围内以防止数值误差
-    cos_theta = np.clip(cos_theta, -1.0, 1.0)
-
-    # 计算角度（弧度）
-    angle_rad = np.arccos(cos_theta)
-
-    # 转换角度为度
-    angle_deg = np.degrees(angle_rad)
-
-    # 计算有效像素的平均值
-    return np.mean(angle_deg)
 
 
 # 计算LPIPS（基于感知相似性的指标）
@@ -134,24 +82,6 @@ def calculate_lpips(lpips_model, gt_img, pred_img, device):
         lpips_val = lpips_model(gt_tensor, pred_tensor).item()
 
     return lpips_val
-
-
-# 保存图像用于FID计算
-def save_images_for_fid(images, base_filename, fid_dir):
-    """
-    为FID计算保存图像
-
-    参数:
-        images: 图像列表 [H, W, 3]
-        base_filename: 基础文件名
-        fid_dir: FID图像保存目录
-    """
-    os.makedirs(fid_dir, exist_ok=True)
-
-    # 为每个文件创建唯一标识符
-    for i, img in enumerate(images):
-        save_path = os.path.join(fid_dir, f"{base_filename}.png")
-        Image.fromarray(img).save(save_path)
 
 
 def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visualize_attention=False):
@@ -237,14 +167,13 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
                 cloudy_input = cloudy_seq[sample_idx]  # 获取当前样本的输入序列
 
                 # 处理预测图像为RGB（获取uint8和float32两个版本）
-                pred_uint8, pred_float = process_rgb(pred_tensor)
+                pred_uint8, _ = process_rgb(pred_tensor)
                 # Round-trip the original decoded JPEG bytes without truncation bias.
                 gt_uint8 = ((gt_tensor * 0.5 + 0.5) * 255).round().clamp(0, 255)
                 gt_uint8 = gt_uint8.permute(1, 2, 0).byte().cpu().numpy()
 
                 # 获取文件名
                 base_filename = os.path.splitext(os.path.basename(filenames[sample_idx]))[0]
-                print(base_filename)
                 save_path = os.path.join(save_dir, f"{base_filename}.png")
                 save_path_gt = os.path.join(save_dir, f"{base_filename}_gt.png")
 
@@ -297,7 +226,7 @@ def inference(model_path, data_root, save_dir, batch_size=1, device='cuda', visu
     # 计算平均指标
     avg_psnr = np.nanmean(psnr_values)
     avg_ssim = np.nanmean(ssim_values)
-    avg_sam = np.nanmean(sam_values)
+    avg_sam = np.nanmean(sam_values) if np.isfinite(sam_values).any() else float('nan')
     avg_lpips = np.nanmean(lpips_values)
 
     # 计算FID指标（需要安装clean-fid库）
